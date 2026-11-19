@@ -85,7 +85,7 @@ flowchart LR
 - **A plugin instance** (`src/plugin/`, an Effect plugin: `@opencode/plugin/effect`) is a thin, stateless client, one per
   directory OpenCode works in. While a session in its directory is in desk mode, it connects to
   `ws://127.0.0.1:<port>/rpc`, starting the service detached if nothing listens on the port, with this plugin's options (log:
-  `<store>/service.log`), says `hello`, and holds `attach` open with those
+  `<store>/service.log`; past 1 MiB a start sets it aside as `service.log.1`, replacing the one before), says `hello`, and holds `attach` open with those
   sessions (later changes as `modes`); it hangs up when the last one turns desk mode off. Connected, it reconnects
   (restarting the service) if the connection drops. It is also the service's only way into OpenCode: the service's
   calls (look a session up, prompt one) come on the `attach` stream and the plugin answers each with `reply`; the

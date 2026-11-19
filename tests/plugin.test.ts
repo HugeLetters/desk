@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as BunServices from "@effect/platform-bun/BunServices";
 import { SessionNotFoundError } from "@opencode/protocol/errors";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -17,7 +18,7 @@ import * as Stream from "effect/Stream";
 import type { EntryId } from "../src/model/entry";
 import { Port } from "../src/model/paths";
 import { BadgeRpc } from "../src/plugin/badge-rpc";
-import { answering } from "../src/plugin/connection";
+import { answering, rotateLog } from "../src/plugin/connection";
 import plugin from "../src/plugin/index";
 import { D, P, S } from "./support/ids";
 import { present } from "./support/present";
@@ -414,5 +415,27 @@ test("an option that isn't valid doesn't crash the load or fall back to a defaul
 	} finally {
 		await unload();
 		await rm(invalid, { recursive: true, force: true });
+	}
+});
+
+test("the service's log is set aside as <log>.1 at a start once it's past the limit, replacing the one before; a small one stays", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "desk-log-"));
+	const log = join(dir, "service.log");
+	const rotate = (limit: number) => Effect.runPromise(rotateLog(log, limit).pipe(Effect.provide(BunServices.layer)));
+	try {
+		await rotate(10);
+		expect(await Bun.file(log).exists()).toBe(false);
+
+		await Bun.write(log, "small");
+		await rotate(10);
+		expect(await Bun.file(log).text()).toBe("small");
+
+		await Bun.write(`${log}.1`, "older");
+		await Bun.write(log, "past the limit");
+		await rotate(10);
+		expect(await Bun.file(log).exists()).toBe(false);
+		expect(await Bun.file(`${log}.1`).text()).toBe("past the limit");
+	} finally {
+		await rm(dir, { recursive: true, force: true });
 	}
 });

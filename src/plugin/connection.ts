@@ -377,10 +377,29 @@ export const make = Effect.fn("Connection.make")(function* <R = never>(options: 
 	return connection;
 });
 
+/** How big the service's log may grow before the next start sets it aside (as `<log>.1`, replacing the one before). */
+export const logLimit = 1024 * 1024;
+
+/**
+ * Sets `log` aside as `<log>.1` once it's past `limit` bytes, so the next service writes a fresh one: the store keeps at
+ * most the log and the one before it. Done at a start, the only time a new service takes it up (a running one keeps
+ * writing where it was, into `<log>.1`). Best effort: several plugin instances may start one at once, and losing the
+ * race (or the old one) costs nothing that matters.
+ */
+export const rotateLog = Effect.fn("rotateLog")(function* (log: string, limit = logLimit) {
+	const fs = yield* FileSystem.FileSystem;
+	const size = yield* fs.stat(log).pipe(
+		Effect.map((info) => Number(info.size)),
+		Effect.orElseSucceed(() => 0),
+	);
+	if (size > limit) yield* Effect.ignore(fs.rename(log, `${log}.1`));
+});
+
 /**
  * Starts `bun src/service/main.ts` detached (`Process.spawnDetached`: it outlives this OpenCode), with this plugin's
  * `options` as it got them (`--options '<json>'`: the service reads them as the plugin does, before the environment),
- * logging to the store's log (`Settings.files`), which it gets as its own stdout and stderr. All but the `token`
+ * logging to the store's log (`Settings.files`, set aside first when it's grown: `rotateLog`), which it gets as its own
+ * stdout and stderr. All but the `token`
  * option: that one goes in its environment (`DESK_TOKEN`), where other users' processes can't read it, as they can arguments.
  */
 export const startService = Effect.fn("startService")(function* (options: Settings.Options) {
@@ -390,6 +409,7 @@ export const startService = Effect.fn("startService")(function* (options: Settin
 	const { store, log } = yield* Settings.files;
 	const { token, ...rest } = options;
 	yield* fs.makeDirectory(store, { recursive: true });
+	yield* rotateLog(log);
 
 	// Inside OpenCode, `process.execPath` is OpenCode's own binary, which runs as Bun with BUN_BE_BUN.
 	const bun = yield* Process.which("bun");
