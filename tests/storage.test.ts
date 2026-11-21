@@ -46,6 +46,7 @@ const entry = (name: string, created: string, title = name): Entry => ({
 	question: "The question.",
 	answer: null,
 	pending: null,
+	untold: false,
 });
 /** The content's text; undefined when there's none. */
 const text = (content: Option.Option<Content>) =>

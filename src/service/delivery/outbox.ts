@@ -33,13 +33,20 @@ export function messages(entries: ReadonlyArray<Entry>): Array<Message> {
 		const { message: id, entry: first } = group[0];
 		const session = first.session;
 		const sent = group.map(({ entry }) => entry);
-		const sections = sent.map((entry) =>
-			entry.asker === "agent"
-				? { text: `## ${entry.id} Answered: ${entry.title}\n\n${entry.answer ?? ""}`, body: entry.answer ?? "" }
-				: {
-						text: `## ${entry.id} New question from the user${entry.parent === null ? "" : ` (follow-up to ${entry.parent})`}\n\n${entry.question}`,
-						body: entry.question,
-					},
+
+		// What the user resolved (no text of theirs, just the news) comes after what they wrote.
+		const sections = [
+			...sent.filter((entry) => entry.status !== "resolved"),
+			...sent.filter((entry) => entry.status === "resolved"),
+		].map((entry) =>
+			entry.status === "resolved"
+				? { text: `## ${entry.id} Resolved by the user: ${entry.title}`, body: "" }
+				: entry.asker === "agent"
+					? { text: `## ${entry.id} Answered: ${entry.title}\n\n${entry.answer ?? ""}`, body: entry.answer ?? "" }
+					: {
+							text: `## ${entry.id} New question from the user${entry.parent === null ? "" : ` (follow-up to ${entry.parent})`}\n\n${entry.question}`,
+							body: entry.question,
+						},
 		);
 		return {
 			id,

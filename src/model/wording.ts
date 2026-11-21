@@ -12,7 +12,7 @@ export const refusal = (refused: Refusal) => {
 		case "NotTheAnswerer":
 			return `Entry ${refused.id} is the ${refused.by === "agent" ? "agents'" : "user's"} own question; the ${refused.by === "agent" ? "user answers" : "agents answer"} it.`;
 		case "NotTheAsker":
-			return `Entry ${refused.id} was asked by the ${refused.asker}; only the asker marks it done.`;
+			return `Entry ${refused.id} was asked by the ${refused.asker}; an agent marks done only its own questions.`;
 		case "AlreadyResolved":
 			return `Entry ${refused.id} is already resolved.`;
 		case "Undelivered":

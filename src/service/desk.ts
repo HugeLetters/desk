@@ -139,16 +139,39 @@ export class Desk extends Context.Service<
 				return entry ? Effect.succeed(entry) : Effect.fail(new NoSuchEntry({ id }));
 			};
 
-			/** `event` happens to every one of `entries` (all of them, or, refused, none), and they're written. */
+			/** `event` happens to every one of `entries` (all of them, or, refused, none), and they're written; they're returned as they are now. */
 			const applyToEach = (store: Transaction, entries: Entries, event: Event) =>
 				Effect.flatMap(
 					Effect.forEach(entries, (entry) => Effect.fromResult(reconcile(entry, event))),
-					(after) => Effect.forEach(after, store.write, { discard: true }),
+					(after) => Effect.as(Effect.forEach(after, store.write, { discard: true }), after),
 				);
 			const replace = (all: Entries, entry: Entry) =>
 				all.some((other) => other.id === entry.id)
 					? all.map((other) => (other.id === entry.id ? entry : other))
 					: [...all, entry];
+
+			/**
+			 * Resolved entries that may now leave `entries` (the desk as it is, with `resolved` in their final state) do: each
+			 * without follow-ups, then its parent if resolved and left without any, and so on up, with the attachments only
+			 * they pointed at.
+			 */
+			const leave = Effect.fnUntraced(function* (store: Transaction, entries: Entries, resolved: Entries) {
+				const { kept, pruned } = resolved.reduce(
+					(sofar, entry) => {
+						const current = sofar.kept.find((other) => other.id === entry.id);
+						const next = current ? prune(sofar.kept, current) : { kept: sofar.kept, pruned: [] };
+						return { kept: next.kept, pruned: [...sofar.pruned, ...next.pruned] };
+					},
+					{ kept: entries, pruned: [] as Entries },
+				);
+				yield* Effect.forEach(pruned, (gone) => store.remove(gone.id), { discard: true });
+
+				// Attachments only the pruned entries pointed at go with them.
+				const texts = (list: Entries) =>
+					list.flatMap((other) => attachmentsIn(`${other.question}\n${other.answer ?? ""}`).map(({ file }) => file));
+				const still = new Set(texts(kept));
+				yield* store.detach(new Set(texts(pruned).filter((file) => !still.has(file))));
+			});
 
 			/** The draft with its `attachment:<id>` references pointed at the files they'll be stored as. One it references but doesn't carry is refused. */
 			const attachments = (draft: Draft) =>
@@ -184,6 +207,7 @@ export class Desk extends Context.Service<
 					question: text,
 					answer: null,
 					pending,
+					untold: false,
 				};
 				return followUp;
 			});
@@ -218,6 +242,7 @@ export class Desk extends Context.Service<
 								question: question.body.trim(),
 								answer: null,
 								pending: null,
+								untold: false,
 							};
 							yield* store.write(entry);
 							return entry;
@@ -267,18 +292,7 @@ export class Desk extends Context.Service<
 								reconcile(entry, Event.Resolve({ by, openBelow: openUnder(all, entry).map((other) => other.id) })),
 							);
 							yield* store.write(resolved);
-
-							// A resolved entry without follow-ups leaves the desk; then its parent may, and so on up.
-							const { kept, pruned } = prune(replace(all, resolved), resolved);
-							yield* Effect.forEach(pruned, (gone) => store.remove(gone.id), { discard: true });
-
-							// Attachments only the pruned entries pointed at go with them.
-							const texts = (list: Entries) =>
-								list.flatMap((other) =>
-									attachmentsIn(`${other.question}\n${other.answer ?? ""}`).map(({ file }) => file),
-								);
-							const still = new Set(texts(kept));
-							yield* store.detach(new Set(texts(pruned).filter((file) => !still.has(file))));
+							yield* leave(store, replace(all, resolved), [resolved]);
 						}),
 					),
 				claim: (session, from) =>
@@ -354,6 +368,13 @@ export class Desk extends Context.Service<
 
 							// Store the files (all of them, or none: a failed transaction takes those already stored with it), then
 							// point the texts at them.
+							// The user's message to a session carries the notices of what they resolved there since their last one.
+							const told = yield* Effect.forEach(plan.next, (entry) => {
+								const message = plan.outboxes.get(entry.session);
+								return message === undefined
+									? Effect.succeed(entry)
+									: Effect.fromResult(reconcile(entry, Event.Tell({ pending: { message, delivery } })));
+							});
 							const links = new Map(
 								yield* Effect.forEach(plan.uploads, (attachment) =>
 									Effect.map(store.attach(attachment.name, attachment.data), (file) => [attachment.id, file] as const),
@@ -361,7 +382,7 @@ export class Desk extends Context.Service<
 							);
 							const link = (text: string) =>
 								pointAttachments(text, (id) => (links.has(id) ? `/${links.get(id)}` : undefined));
-							const next = plan.next.map((entry) =>
+							const next = told.map((entry) =>
 								all.includes(entry)
 									? entry
 									: {
@@ -379,15 +400,20 @@ export class Desk extends Context.Service<
 						}),
 					),
 				delivered: (message) =>
-					storage.transact((all, store) =>
-						// Delivery is never refused.
-						Effect.orDie(
-							applyToEach(
-								store,
-								all.filter((entry) => entry.pending?.message === message),
-								Event.Delivered(),
-							),
-						),
+					storage.transact(
+						Effect.fnUntraced(function* (all, store) {
+							// Delivery is never refused.
+							const after = yield* Effect.orDie(
+								applyToEach(
+									store,
+									all.filter((entry) => entry.pending?.message === message),
+									Event.Delivered(),
+								),
+							);
+
+							// The notices it carried are told: the entries they were about leave the desk.
+							yield* leave(store, after.reduce(replace, all), after);
+						}),
 					),
 				discard: (id) =>
 					storage.transact(
@@ -395,11 +421,14 @@ export class Desk extends Context.Service<
 							const { pending } = yield* find(all, id);
 							if (pending === null) return yield* new NothingUndelivered({ id });
 
-							yield* applyToEach(
+							const after = yield* applyToEach(
 								store,
 								all.filter((entry) => entry.pending?.message === pending.message),
 								Event.Discard(),
 							);
+
+							// Resolved entries whose notice was in that message leave the desk, told or not.
+							yield* leave(store, after.reduce(replace, all), after);
 						}),
 					),
 			});

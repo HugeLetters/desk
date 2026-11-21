@@ -15,7 +15,7 @@ export class NotTheAnswerer extends Schema.TaggedError<NotTheAnswerer>()("NotThe
 	id: EntryId,
 	by: Party,
 }) {}
-/** Only the asker resolves. */
+/** An agent resolves only what an agent asked. */
 export class NotTheAsker extends Schema.TaggedError<NotTheAsker>()("NotTheAsker", { id: EntryId, asker: Party }) {}
 export class AlreadyResolved extends Schema.TaggedError<AlreadyResolved>()("AlreadyResolved", { id: EntryId }) {}
 /** The user's text on it hasn't reached the session yet. */

@@ -12,6 +12,7 @@
  * labels: [design, icons]
  * priority: high   # optional: critical | high | normal | low; absent means normal
  * created: 2026-11-07T16:30:00.000Z
+ * untold: true      # optional: the user resolved it; its session hears of that with the user's next message
  * outbox: msg_…     # optional: the user's text here is not delivered yet; the message it goes out as
  * delivery: queue  # with outbox: queue | steer
  * ---
@@ -81,7 +82,7 @@ export function ordered<E extends Pick<Entry, "id" | "parent" | "priority" | "cr
 /** queue: after the session's current turn. steer: into it (urgent). */
 export { Delivery };
 
-/** open: waiting on the answerer. answered: waiting on the asker. resolved: the asker marked it done. */
+/** open: waiting on the answerer. answered: waiting on the asker. resolved: marked done (by the asker, or the user). */
 export const Status = Schema.Literals(["open", "answered", "resolved"]);
 
 /**
@@ -102,6 +103,11 @@ const Fields = {
 	labels: Schema.Array(Schema.String),
 	priority: Priority.pipe(Schema.withDecodingDefaultKey(Effect.succeed("normal" as const))),
 	created: Schema.String,
+	/**
+	 * The user resolved an entry the agents asked, and the session hasn't been told: the notice goes out with the user's
+	 * next message to the session (which then holds it as `pending`), and the entry stays until it's delivered.
+	 */
+	untold: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 };
 
 /** The file's header: `Fields`, and the pending text flat, as `outbox` (its message) and `delivery`, both or neither. */
@@ -208,11 +214,15 @@ interface Pruned {
 
 /**
  * Who leaves the desk once `resolved` is: it, when nothing hangs under it; then its parent, if resolved and left without
- * follow-ups; and so on up. `entries` already holds `resolved`.
+ * follow-ups; and so on up. `entries` already holds `resolved`. A resolved entry whose notice to the session hasn't
+ * gone out (`untold`, or still `pending`) stays until it has.
  */
 export function prune(entries: ReadonlyArray<Entry>, resolved: Entry): Pruned {
 	const up = (kept: ReadonlyArray<Entry>, current: Entry | undefined, pruned: ReadonlyArray<Entry>): Pruned =>
-		current?.status === "resolved" && !kept.some((other) => other.parent === current.id)
+		current?.status === "resolved" &&
+		!current.untold &&
+		current.pending === null &&
+		!kept.some((other) => other.parent === current.id)
 			? up(
 					kept.filter((other) => other.id !== current.id),
 					kept.find((other) => other.id === current.parent),
@@ -266,6 +276,7 @@ export function serialize(entry: Entry): string {
 		`labels: [${entry.labels.join(", ")}]`,
 		...(entry.priority === "normal" ? [] : [`priority: ${entry.priority}`]),
 		`created: "${entry.created}"`,
+		...(entry.untold ? ["untold: true"] : []),
 		...(entry.pending === null ? [] : [`outbox: ${entry.pending.message}`, `delivery: ${entry.pending.delivery}`]),
 	];
 	const answer = entry.answer === null ? [] : [answerMarker, entry.answer];

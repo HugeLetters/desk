@@ -359,6 +359,7 @@ const entryOf = (asker: "user" | "agent"): Entry => ({
 	question: "q",
 	answer: null,
 	pending: null,
+	untold: false,
 });
 /** Each event in turn, from an entry `asker` asked: what came of it, and the entry before and after. */
 const lifecycle = (asker: "user" | "agent", sequence: ReadonlyArray<Lifecycle.Event>) =>
@@ -387,9 +388,35 @@ test("lifecycle: status only goes forward; a resolved entry takes no answer (res
 			if (before.status === "resolved" && event._tag === "Answer") return refused;
 			if (before.status === "resolved" && event._tag === "Resolve" && !refused) return after.status === "resolved";
 			if (event._tag === "Answer" && event.by === before.asker) return refused;
-			if (event._tag === "Resolve" && (event.by !== before.asker || event.openBelow.length > 0)) return refused;
+			if (event._tag === "Resolve" && event.by === "agent" && before.asker === "user") return refused;
+			if (event._tag === "Resolve" && event.openBelow.length > 0) return refused;
 			return true;
 		}),
+	);
+});
+
+test("lifecycle: the user resolves any entry, an agent only its own; only the user resolving an agent's entry makes it untold, and a message tells it once", async () => {
+	await check(lifecycles, ({ asker, sequence }) =>
+		lifecycle(asker, [
+			...sequence,
+			Lifecycle.Event.Tell({ pending: { message: M("msg_t"), delivery: "queue" } }),
+		]).every(({ before, event, after, refused }) => {
+			if (event._tag === "Resolve" && !refused && before.status !== "resolved") {
+				return after.untold === (event.by === "user" && before.asker === "agent") && after.status === "resolved";
+			}
+			if (event._tag === "Tell") {
+				return !after.untold && (before.untold ? after.pending === event.pending : after === before);
+			}
+			return after.untold === before.untold;
+		}),
+	);
+});
+
+test("lifecycle: an untold entry is resolved and has nothing pending", async () => {
+	await check(lifecycles, ({ asker, sequence }) =>
+		lifecycle(asker, sequence).every(
+			({ after }) => !after.untold || (after.status === "resolved" && after.pending === null),
+		),
 	);
 });
 
@@ -399,7 +426,9 @@ test("lifecycle: pending is set only by the user's answer and cleared only by de
 			if (event._tag === "Resolve" && before.pending !== null) return refused;
 			if (after.pending === before.pending) return true;
 			if (after.pending === null) return event._tag === "Delivered" || event._tag === "Discard";
-			return event._tag === "Answer" && event.by === "user" && after.pending === event.pending;
+			return (
+				((event._tag === "Answer" && event.by === "user") || event._tag === "Tell") && after.pending === event.pending
+			);
 		}),
 	);
 });

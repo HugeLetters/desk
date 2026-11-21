@@ -35,6 +35,7 @@ const entry: Entry = {
 	question: "Pick one:\n\n![a](design/a.png)\n\n## Options\n\n- a\n- b",
 	answer: "The angular one.",
 	pending: null,
+	untold: false,
 };
 
 test("an entry round-trips through its file", () => {
@@ -63,6 +64,13 @@ test("text still pending is in the header as its message (`outbox`) and delivery
 		`created: "2026-11-07T16:30:00.000Z"\noutbox: msg_01JX\ndelivery: steer\n---`,
 	);
 	expect<unknown>(parse(id, serialize(pending))).toEqual(Option.some(pending));
+});
+
+test("an entry the user resolved, not yet told, has `untold: true` in the header, and only then", () => {
+	const resolved = { ...entry, status: "resolved" as const, untold: true };
+	expect<unknown>(serialize(resolved)).toContain(`created: "2026-11-07T16:30:00.000Z"\nuntold: true\n---`);
+	expect<unknown>(parse(id, serialize(resolved))).toEqual(Option.some(resolved));
+	expect<unknown>(serialize(entry)).not.toContain("untold");
 });
 
 test("a file's directory, quoted or not, is read as the absolute path it is", () => {

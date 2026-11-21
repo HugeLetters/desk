@@ -81,6 +81,7 @@ describe("entries", () => {
 			status: "open",
 			title: "Which icon?",
 			pending: null,
+			untold: false,
 		});
 		expect(asked.url.href).toBe(`${service.url}sessions/ses_a/questions/${asked.id}`);
 	});
@@ -126,7 +127,7 @@ describe("entries", () => {
 		expect(await entryFiles()).toEqual([]);
 	});
 
-	test("the caller is named in each request, whichever connection it comes on: an agent can't answer its own question; each side resolves only its own", async () => {
+	test("the caller is named in each request, whichever connection it comes on: an agent can't answer its own question, nor resolve the user's", async () => {
 		const server = service.fake.server("http://opencode-1");
 		server.session({ id: S("ses_a") });
 		const plugin = service.plugin(server);
@@ -134,10 +135,6 @@ describe("entries", () => {
 		await expect(plugin.request("answer", { by: agent("ses_a"), id: asked.id, body: "x" })).rejects.toThrow(
 			"the agents' own question; the user answers it",
 		);
-		await expect(service.rpc((client) => client.resolve({ by: user, id: asked.id }))).rejects.toMatchObject({
-			_tag: "NotTheAsker",
-			asker: "agent",
-		});
 		// The user answers, then asks back: a question of the user's, below it.
 		await service.rpc((client) => client.submit({ drafts: [{ entry: asked.id, text: "Answer." }] }));
 		await service.rpc((client) => client.submit({ drafts: [{ entry: asked.id, text: "And yours?" }] }));
@@ -145,7 +142,7 @@ describe("entries", () => {
 		const theirs = present((await view("ses_a")).entries.find((entry) => entry.asker === "user"));
 		await eventually(async () => (await read(theirs.id)).pending === null);
 		await expect(plugin.request("resolve", { by: agent("ses_a"), id: theirs.id })).rejects.toThrow(
-			"was asked by the user; only the asker marks it done",
+			"was asked by the user; an agent marks done only its own questions",
 		);
 		await plugin.request("answer", { by: agent("ses_a"), id: theirs.id, body: "Mine." });
 		await service.rpc((client) => client.resolve({ by: user, id: theirs.id }));
@@ -429,6 +426,45 @@ describe("delivery", () => {
 		await eventually(async () => (await read(followUp.id))?.pending === null);
 		await service.rpc((client) => client.resolve({ by: user, id: followUp.id }));
 		expect(await entryFiles()).toEqual([`${asked.id}.md`]);
+	});
+
+	test("the user resolving an agent's entry sends nothing; the notice rides with their next message, and the entry leaves once it's delivered", async () => {
+		const server = service.fake.server("http://opencode-1");
+		server.session({ id: S("ses_a") });
+		const plugin = service.plugin(server);
+		const asker = { session: S("ses_a"), directory: D("/w") };
+		const q1 = await plugin.request("ask", { by: asker, question: question("One") });
+		const q2 = await plugin.request("ask", { by: asker, question: question("Two") });
+		const q3 = await plugin.request("ask", { by: asker, question: question("Three") });
+		await service.rpc((client) => client.resolve({ by: user, id: q2.id }));
+		await service.rpc((client) => client.resolve({ by: user, id: q3.id }));
+		await Bun.sleep(200);
+		expect(server.calls).toHaveLength(0);
+		expect(await read(q2.id)).toMatchObject({ status: "resolved", untold: true, pending: null });
+		expect(await view("ses_a").then((desk) => desk.entries.map((entry) => entry.id))).toContain(q2.id);
+
+		await service.rpc((client) => client.submit({ drafts: [{ entry: q1.id, text: "bla" }] }));
+		await eventually(() => server.admitted.length === 1);
+		const text = present(server.admitted[0]).text;
+		expect(text).toContain(`## ${q1.id} Answered: One\n\nbla`);
+		expect(text).toContain(`## ${q2.id} Resolved by the user: Two`);
+		expect(text).toContain(`## ${q3.id} Resolved by the user: Three`);
+		expect(text.indexOf("Answered: One")).toBeLessThan(text.indexOf("Resolved by the user: Two"));
+		expect(server.admitted).toHaveLength(1);
+
+		// Told: the resolved entries leave, the answered one stays.
+		await eventually(async () => (await entryFiles()).length === 1);
+		expect(await entryFiles()).toEqual([`${q1.id}.md`]);
+	});
+
+	test("an entry the user resolved, not yet told, is still told after a restart of the service", async () => {
+		const asked = await service
+			.plugin()
+			.request("ask", { by: { session: S("ses_a"), directory: D("/w") }, question: question("Quiet") });
+		await service.rpc((client) => client.resolve({ by: user, id: asked.id }));
+		await service.close(false);
+		service = await startService({ store: service.store });
+		expect(await read(asked.id)).toMatchObject({ status: "resolved", untold: true });
 	});
 
 	test("attachments: stored under the store, linked as /attachments/…, passed to the session, served to the page", async () => {

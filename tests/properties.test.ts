@@ -57,6 +57,7 @@ const desks = Arbitrary.array(
 				question: "",
 				answer: shape.status === "open" ? null : "a",
 				pending: null,
+				untold: false,
 			})),
 	),
 );

@@ -139,9 +139,11 @@ export function EntryView() {
 								<Show when={entry().pending !== null}>
 									<div class="undelivered-actions">
 										<span class="muted">
-											{view.outOfDeskMode(entry())
-												? "Your text waits for its session to turn desk mode on."
-												: "Your text hasn't reached its session yet."}
+											{entry().status === "resolved"
+												? "The session hasn't been told yet that you resolved this; it goes out with your reply."
+												: view.outOfDeskMode(entry())
+													? "Your text waits for its session to turn desk mode on."
+													: "Your text hasn't reached its session yet."}
 										</span>
 										<button
 											type="button"
@@ -240,22 +242,25 @@ export function EntryView() {
 											>
 												<Icon name="now" /> Send now
 											</button>
-											<Show when={entry().asker === "user"}>
-												<button
-													type="button"
-													class="secondary"
-													onClick={() => {
-														const id = entry().id;
-														void toast.attempt(() =>
-															Rpc.call((client) => client.resolve({ by: { _tag: "User" }, id })).then(
-																() => `#${shortId(id)} marked done`,
-															),
-														);
-													}}
-												>
-													<Icon name="done" /> Mark done
-												</button>
-											</Show>
+											<button
+												type="button"
+												class="secondary"
+												title={
+													entry().asker === "agent"
+														? "Close it without answering; the session hears of it with your next reply"
+														: undefined
+												}
+												onClick={() => {
+													const id = entry().id;
+													void toast.attempt(() =>
+														Rpc.call((client) => client.resolve({ by: { _tag: "User" }, id })).then(
+															() => `#${shortId(id)} marked done`,
+														),
+													);
+												}}
+											>
+												<Icon name="done" /> Mark done
+											</button>
 											<span class="spacer" />
 											<button
 												type="button"
