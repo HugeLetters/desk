@@ -153,16 +153,21 @@ export class Desk extends Context.Service<
 			/**
 			 * Resolved entries that may now leave `entries` (the desk as it is, with `resolved` in their final state) do: each
 			 * without follow-ups, then its parent if resolved and left without any, and so on up, with the attachments only
-			 * they pointed at.
+			 * they pointed at. So do the untold entries of a session with nothing unresolved left on its desk: the user can't
+			 * message it any more, so the notice could never go out; they're dropped untold.
 			 */
-			const leave = Effect.fnUntraced(function* (store: Transaction, entries: Entries, resolved: Entries) {
-				const { kept, pruned } = resolved.reduce(
+			const leave = Effect.fnUntraced(function* (store: Transaction, desk: Entries, resolved: Entries) {
+				const idle = (entry: Entry) =>
+					entry.untold && !desk.some((other) => other.session === entry.session && other.status !== "resolved");
+				const dropped = desk.filter(idle).map((entry): Entry => ({ ...entry, untold: false }));
+				const entries = desk.map((entry) => dropped.find((other) => other.id === entry.id) ?? entry);
+				const { kept, pruned } = [...resolved, ...dropped].reduce<{ kept: Entries; pruned: Entries }>(
 					(sofar, entry) => {
 						const current = sofar.kept.find((other) => other.id === entry.id);
 						const next = current ? prune(sofar.kept, current) : { kept: sofar.kept, pruned: [] };
 						return { kept: next.kept, pruned: [...sofar.pruned, ...next.pruned] };
 					},
-					{ kept: entries, pruned: [] as Entries },
+					{ kept: entries, pruned: [] },
 				);
 				yield* Effect.forEach(pruned, (gone) => store.remove(gone.id), { discard: true });
 
@@ -301,7 +306,10 @@ export class Desk extends Context.Service<
 							const theirs = all.filter((entry) => entry.session === from);
 							if (theirs.length === 0) return yield* new NoSuchDesk({ session: from });
 
-							yield* applyToEach(store, theirs, Event.Claim({ session }));
+							const claimed = yield* applyToEach(store, theirs, Event.Claim({ session }));
+
+							// The entries' sessions changed: whichever now has nothing unresolved drops its untold ones.
+							yield* leave(store, claimed.reduce(replace, all), []);
 							return theirs.length;
 						}),
 					),

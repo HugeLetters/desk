@@ -228,6 +228,18 @@ describe("the rules, on memory storage", () => {
 		expect(await stored(file)).toBe(false);
 	});
 
+	test("untold entries stay while their session's desk has something unresolved, also once claimed; they go with the last one", async () => {
+		const titles = async () => (await entries()).map((entry) => entry.title).sort();
+		const told = await ask("told");
+		const open = await ask("open");
+		await desk((d) => d.resolve(told.id, "user"));
+		expect(await titles()).toEqual(["open", "told"]);
+		await desk((d) => d.claim(S("ses_c"), S("ses_a")));
+		expect(await titles()).toEqual(["open", "told"]);
+		await desk((d) => d.resolve(open.id, "user"));
+		expect(await titles()).toEqual([]);
+	});
+
 	test("a reply's entries share one pending message per session; delivered clears it", async () => {
 		const a = await ask("A?");
 		const b = await desk((d) => d.ask({ session: S("ses_b"), directory: D("/w") }, { title: "B?", body: "" }));

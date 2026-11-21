@@ -457,14 +457,41 @@ describe("delivery", () => {
 		expect(await entryFiles()).toEqual([`${q1.id}.md`]);
 	});
 
-	test("an entry the user resolved, not yet told, is still told after a restart of the service", async () => {
-		const asked = await service
-			.plugin()
-			.request("ask", { by: { session: S("ses_a"), directory: D("/w") }, question: question("Quiet") });
-		await service.rpc((client) => client.resolve({ by: user, id: asked.id }));
+	test("an entry the user resolved, not yet told, is still there after a restart of the service while its desk has something unresolved", async () => {
+		const plugin = service.plugin();
+		const asker = { session: S("ses_a"), directory: D("/w") };
+		const quiet = await plugin.request("ask", { by: asker, question: question("Quiet") });
+		await plugin.request("ask", { by: asker, question: question("Open") });
+		await service.rpc((client) => client.resolve({ by: user, id: quiet.id }));
 		await service.close(false);
 		service = await startService({ store: service.store });
-		expect(await read(asked.id)).toMatchObject({ status: "resolved", untold: true });
+		expect(await read(quiet.id)).toMatchObject({ status: "resolved", untold: true });
+	});
+
+	test("resolving the last unresolved entry of a session drops the untold ones too, and sends nothing", async () => {
+		const server = service.fake.server("http://opencode-1");
+		server.session({ id: S("ses_a") });
+		const plugin = service.plugin(server);
+		const asker = { session: S("ses_a"), directory: D("/w") };
+		const first = await plugin.request("ask", { by: asker, question: question("First") });
+		const second = await plugin.request("ask", { by: asker, question: question("Second") });
+		const other = await plugin.request("ask", { by: { ...asker, session: S("ses_b") }, question: question("Other") });
+		await service.rpc((client) => client.resolve({ by: user, id: first.id }));
+		expect(await read(first.id)).toMatchObject({ untold: true });
+		await service.rpc((client) => client.resolve({ by: user, id: second.id }));
+		expect(await entryFiles()).toEqual([`${other.id}.md`]);
+		await Bun.sleep(200);
+		expect(server.calls).toHaveLength(0);
+	});
+
+	test("an agent resolving a session's last unresolved entry drops its untold ones", async () => {
+		const plugin = service.plugin();
+		const asker = { session: S("ses_a"), directory: D("/w") };
+		const told = await plugin.request("ask", { by: asker, question: question("Told") });
+		const mine = await plugin.request("ask", { by: asker, question: question("Mine") });
+		await service.rpc((client) => client.resolve({ by: user, id: told.id }));
+		await plugin.request("resolve", { by: agent("ses_a"), id: mine.id });
+		expect(await entryFiles()).toEqual([]);
 	});
 
 	test("attachments: stored under the store, linked as /attachments/…, passed to the session, served to the page", async () => {

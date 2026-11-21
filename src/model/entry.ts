@@ -105,7 +105,8 @@ const Fields = {
 	created: Schema.String,
 	/**
 	 * The user resolved an entry the agents asked, and the session hasn't been told: the notice goes out with the user's
-	 * next message to the session (which then holds it as `pending`), and the entry stays until it's delivered.
+	 * next message to the session (which then holds it as `pending`), and the entry stays until it's delivered, or until
+	 * the session's desk has nothing unresolved left (the user can't message it any more: dropped, untold).
 	 */
 	untold: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 };
