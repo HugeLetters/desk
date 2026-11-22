@@ -61,8 +61,7 @@ export function EntryView() {
 
 	// Files dropped anywhere on the window join this entry's draft, when it has a draft box.
 	const [dragging, setDragging] = createSignal(false);
-	const droppable = (event: DragEvent) =>
-		entry()?.status !== "resolved" && !!event.dataTransfer?.types.includes("Files");
+	const droppable = (event: DragEvent) => entry() !== undefined && !!event.dataTransfer?.types.includes("Files");
 	const drag = (event: DragEvent) => {
 		if (!droppable(event)) return;
 
@@ -190,7 +189,8 @@ export function EntryView() {
 										</div>
 									)}
 								</Show>
-								<Show when={entry().status !== "resolved"}>
+								{/* Resolved too, while it's still on the desk: a follow-up goes below it. */}
+								<Show when={entry()}>
 									<div class="actions">
 										<textarea
 											placeholder={
@@ -242,25 +242,32 @@ export function EntryView() {
 											>
 												<Icon name="now" /> Send now
 											</button>
-											<button
-												type="button"
-												class="secondary"
-												title={
-													entry().asker === "agent"
-														? "Close it without answering; the session hears of it with your next reply"
-														: undefined
-												}
-												onClick={() => {
-													const id = entry().id;
-													void toast.attempt(() =>
-														Rpc.call((client) => client.resolve({ by: { _tag: "User" }, id })).then(
-															() => `#${shortId(id)} marked done`,
-														),
-													);
-												}}
-											>
-												<Icon name="done" /> Mark done
-											</button>
+											<Show when={entry().status !== "resolved"}>
+												<button
+													type="button"
+													class="secondary"
+													title={
+														entry().asker === "agent"
+															? "Close it without answering, then go to the next entry; the session hears of it with your next reply"
+															: "Close it, then go to the next entry"
+													}
+													onClick={() => {
+														const id = entry().id;
+														void toast
+															.attempt(() =>
+																Rpc.call((client) => client.resolve({ by: { _tag: "User" }, id })).then(
+																	() => `#${shortId(id)} marked done`,
+																),
+															)
+															.then((done) => {
+																// Like Next: on to the next entry waiting on you, once it's done (a refusal stays here).
+																if (done) goNext();
+															});
+													}}
+												>
+													<Icon name="done" /> Mark done
+												</button>
+											</Show>
 											<span class="spacer" />
 											<button
 												type="button"

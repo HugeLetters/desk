@@ -457,6 +457,23 @@ describe("delivery", () => {
 		expect(await entryFiles()).toEqual([`${q1.id}.md`]);
 	});
 
+	test("a resolved entry still on the desk takes a follow-up from the user, below it, and stays while that's open", async () => {
+		const server = service.fake.server("http://opencode-1");
+		server.session({ id: S("ses_a") });
+		const plugin = service.plugin(server);
+		const asker = { session: S("ses_a"), directory: D("/w") };
+		const done = await plugin.request("ask", { by: asker, question: question("Done?") });
+		await plugin.request("ask", { by: asker, question: question("Open") });
+		await service.rpc((client) => client.resolve({ by: user, id: done.id }));
+
+		await service.rpc((client) => client.submit({ drafts: [{ entry: done.id, text: "No wait, actually…" }] }));
+		const below = present((await view("ses_a")).entries.find((entry) => entry.parent === done.id));
+		expect(below).toMatchObject({ asker: "user", status: "open", question: "No wait, actually…" });
+		expect(await read(done.id)).toMatchObject({ status: "resolved" });
+		await eventually(() => server.admitted.length === 1);
+		expect(present(server.admitted[0]).text).toContain("No wait, actually…");
+	});
+
 	test("an entry the user resolved, not yet told, is still there after a restart of the service while its desk has something unresolved", async () => {
 		const plugin = service.plugin();
 		const asker = { session: S("ses_a"), directory: D("/w") };

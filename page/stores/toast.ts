@@ -15,10 +15,17 @@ export const createToast = () => {
 		setTimeout(() => toast() === shown && setToast(undefined), error ? 6000 : 2500);
 	}
 
-	/** Runs `action` and shows what it says it did, or why it failed (the desk's refusals worded). */
+	/** Runs `action` and shows what it says it did, or why it failed (the desk's refusals worded); whether it did. */
 	const attempt = (action: () => Promise<string>) =>
-		action().then(notify, (error: unknown) =>
-			notify(isRefusal(error) ? refusal(error) : String((error as { message?: unknown })?.message ?? error), true),
+		action().then(
+			(message) => {
+				notify(message);
+				return true;
+			},
+			(error: unknown) => {
+				notify(isRefusal(error) ? refusal(error) : String((error as { message?: unknown })?.message ?? error), true);
+				return false;
+			},
 		);
 
 	return { toast, notify, attempt };

@@ -36,7 +36,6 @@ import {
 	waitingOn,
 } from "../model/entry";
 import {
-	AlreadyResolved,
 	EmptyText,
 	MissingAttachment,
 	NoSuchDesk,
@@ -187,12 +186,12 @@ export class Desk extends Context.Service<
 						: Effect.fail(new MissingAttachment({ id: draft.entry, attachment: id }));
 				});
 
-			/** The user's draft: the answer when the entry waits on them, otherwise a follow-up question below it. */
+			/** The user's draft: the answer when the entry waits on them, otherwise (answered or resolved) a follow-up question below it. */
 			const replyTo = Effect.fn("replyTo")(function* (all: Entries, draft: Draft, pending: Pending) {
 				const entry = yield* find(all, draft.entry);
 				const text = draft.text.trim();
 				if (!text) return yield* new EmptyText({ id: entry.id });
-				if (entry.status === "resolved") return yield* new AlreadyResolved({ id: entry.id });
+				// A resolved entry still on the desk takes a follow-up below it, like an answered one.
 				if (entry.asker === "agent" && entry.status === "open") {
 					return yield* Effect.fromResult(reconcile(entry, Event.Answer({ by: "user", text, pending })));
 				}
