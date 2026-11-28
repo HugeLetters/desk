@@ -183,13 +183,13 @@ export function EntryView() {
 									)}
 								</Show>
 								<div class="body">
-									<Markdown text={entry().question} entry={entry().id} />
+									<Markdown text={entry().question} entry={entry().id} directory={entry().directory} />
 								</div>
 								<Show when={entry().answer}>
 									{(answer) => (
 										<div class="answer">
 											<div class="caption">Answer from {entry().asker === "agent" ? "you" : "the agents"}</div>
-											<Markdown text={answer()} entry={entry().id} />
+											<Markdown text={answer()} entry={entry().id} directory={entry().directory} />
 										</div>
 									)}
 								</Show>
@@ -215,7 +215,12 @@ export function EntryView() {
 										<Show when={Attachments.referenced(drafts.drafts[entry().id] ?? "").size > 0}>
 											<div class="preview">
 												<div class="caption">Preview</div>
-												<Markdown text={drafts.drafts[entry().id] ?? ""} entry={entry().id} local={files.local} />
+												<Markdown
+													text={drafts.drafts[entry().id] ?? ""}
+													entry={entry().id}
+													directory={entry().directory}
+													local={files.local}
+												/>
 											</div>
 										</Show>
 										<div class="row">
