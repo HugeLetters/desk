@@ -53,6 +53,10 @@ export function EntryView() {
 	};
 	const onKey = (event: KeyboardEvent) => {
 		if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+
+		// Taken: otherwise Enter also activates the focused button, which, kept across the move to the next entry (the
+		// same view, re-rendered), is that entry's: Mark done, clicked last, resolved the next one too.
+		event.preventDefault();
 		if (event.shiftKey) goNext();
 		else sendAndNext();
 	};
