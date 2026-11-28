@@ -16,6 +16,13 @@ import * as Connection from "./connection";
 import type { Modes } from "./modes";
 import * as Sessions from "./sessions";
 
+/**
+ * Said with what an agent posts, where it writes its next words: agents restated their posts in chat (a recap after
+ * nearly every one, over a third of their chat text), though the desk-mode notice and desk_ask's description say not to.
+ */
+const posted =
+	"The user reads it on the desk: don't restate it in chat. At most name it by its title, plus what isn't on the desk (what you do next, what you wait on).";
+
 export interface Context extends Pick<Plugin.Context, "tool" | "session"> {}
 
 const media =
@@ -94,7 +101,7 @@ const tools = (ctx: Context, desk: Desk) => {
 						asked.parent === null
 							? "top-level"
 							: `under ${asked.parent}${question.parent === undefined ? " (the PR's review entry)" : ""}`;
-					return `Asked ${asked.id}, ${where}.`;
+					return `Asked ${asked.id}, ${where}. ${posted}`;
 				}),
 			),
 		}),
@@ -119,7 +126,7 @@ const tools = (ctx: Context, desk: Desk) => {
 			options: { codemode: false },
 			execute: tool((input: { id: EntryId; body: string }, sessionID) =>
 				Effect.flatMap(agent(sessionID), (by) => service((client) => client.answer({ by, ...input }))).pipe(
-					Effect.as(`Answered ${input.id}.`),
+					Effect.as(`Answered ${input.id}. ${posted}`),
 				),
 			),
 		}),
