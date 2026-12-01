@@ -107,8 +107,9 @@ export class Desk extends Context.Service<
 		/** Sets an entry's priority, and its whole subtree's when `subtree`. */
 		readonly prioritize: (id: EntryId, priority: Priority, subtree: boolean) => Effect.Effect<void, Refusal>;
 		/**
-		 * The asker marks an entry done (refused while anything below it is unresolved, or while the user's text on it
-		 * hasn't reached the session); it leaves the desk once it has no follow-ups, and so on up its parents.
+		 * The asker marks an entry done, or the user does (refused while anything below it is unresolved, or while the
+		 * user's text on it hasn't reached the session; the user's done takes what's answered below along); it leaves the
+		 * desk once it has no follow-ups, and so on up its parents.
 		 */
 		readonly resolve: (id: EntryId, by: Party) => Effect.Effect<void, Refusal>;
 		/** The unresolved entries of `session`'s desk, one per line, or one entry's thread in full. */
@@ -292,11 +293,16 @@ export class Desk extends Context.Service<
 					storage.transact(
 						Effect.fnUntraced(function* (all, store) {
 							const entry = yield* find(all, id);
-							const resolved = yield* Effect.fromResult(
-								reconcile(entry, Event.Resolve({ by, openBelow: openUnder(all, entry).map((other) => other.id) })),
-							);
+							const below = openUnder(all, entry);
+
+							// The user's done is done: what's answered below goes with it. What nobody has answered yet still
+							// refuses, for the user too: it's a live question. An agent closes nothing over an answer it hasn't applied.
+							const swept = by === "user" ? below.filter((other) => other.status === "answered") : [];
+							const blocking = below.filter((other) => !swept.includes(other)).map((other) => other.id);
+							const resolved = yield* Effect.fromResult(reconcile(entry, Event.Resolve({ by, openBelow: blocking })));
+							const along = yield* applyToEach(store, swept, Event.Resolve({ by, openBelow: [] }));
 							yield* store.write(resolved);
-							yield* leave(store, replace(all, resolved), [resolved]);
+							yield* leave(store, [...along, resolved].reduce(replace, all), [...along, resolved]);
 						}),
 					),
 				claim: (session, from) =>

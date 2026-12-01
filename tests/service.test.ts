@@ -428,6 +428,30 @@ describe("delivery", () => {
 		expect(await entryFiles()).toEqual([`${asked.id}.md`]);
 	});
 
+	test("the user's Mark done takes what's answered below along; an open question below still refuses it, and an agent's done takes nothing", async () => {
+		const server = service.fake.server("http://opencode-1");
+		server.session({ id: S("ses_a") });
+		const plugin = service.plugin(server);
+		const asker = { session: S("ses_a"), directory: D("/w") };
+		const root = await plugin.request("ask", { by: asker, question: question("Root") });
+		const answered = await plugin.request("ask", { by: asker, question: question("Answered", { parent: root.id }) });
+		const open = await plugin.request("ask", { by: asker, question: question("Open", { parent: answered.id }) });
+		await service.rpc((client) => client.submit({ drafts: [{ entry: answered.id, text: "Yes." }] }));
+		await eventually(async () => (await read(answered.id))?.pending === null);
+		await expect(service.rpc((client) => client.resolve({ by: user, id: root.id }))).rejects.toMatchObject({
+			_tag: "OpenBelow",
+			below: [open.id],
+		});
+		expect(await read(answered.id)).toMatchObject({ status: "answered" });
+		await expect(plugin.request("resolve", { by: agent("ses_a"), id: answered.id })).rejects.toThrow(open.id);
+		await service.rpc((client) => client.submit({ drafts: [{ entry: open.id, text: "Also yes." }] }));
+		await eventually(async () => (await read(open.id))?.pending === null);
+		await expect(plugin.request("resolve", { by: agent("ses_a"), id: root.id })).rejects.toThrow("open below it");
+		await service.rpc((client) => client.resolve({ by: user, id: root.id }));
+		// All resolved, and the desk has nothing unresolved left, so nothing waits to be told: the whole thread leaves.
+		expect(await entryFiles()).toEqual([]);
+	});
+
 	test("the user resolving an agent's entry sends nothing; the notice rides with their next message, and the entry leaves once it's delivered", async () => {
 		const server = service.fake.server("http://opencode-1");
 		server.session({ id: S("ses_a") });
