@@ -2,7 +2,7 @@
 import { A, useNavigate, useParams } from "@solidjs/router";
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { entryPath } from "../../src/api/routes";
-import { type Entry, type EntryId, next, openBelow, shortId } from "../../src/model/entry";
+import { type Entry, type EntryId, next, openBelow, openUnder, shortId } from "../../src/model/entry";
 import { deliveryFailed } from "../../src/model/wording";
 import * as Attachments from "../attachments";
 import { Icon } from "../components/icon";
@@ -120,6 +120,20 @@ export function EntryView() {
 						};
 						const children = () => view.entries().filter((other) => other.parent === entry().id);
 						const further = () => openBelow(view.entries(), entry());
+						/**
+						 * Why the desk would refuse your Mark done (the rule the service applies), or undefined when it wouldn't: the
+						 * button says so on hover, greyed out with aria-disabled (a disabled button shows no tooltip in some browsers).
+						 */
+						const blocked = () => {
+							const below = openUnder(view.entries(), entry());
+							const open = below.filter((other) => other.status === "open");
+							if (open.length > 0)
+								return `Can't mark it done yet: ${open.length} open below it (${open.map((other) => `#${shortId(other.id)}`).join(", ")}). Answer them or mark them done first.`;
+							const undelivered = [entry(), ...below].filter((other) => other.pending !== null);
+							if (undelivered.length > 0)
+								return `Can't mark it done yet: your text on ${undelivered.map((other) => `#${shortId(other.id)}`).join(", ")} hasn't reached its session. Wait for it, or discard the delivery.`;
+							return undefined;
+						};
 						let picker: HTMLInputElement | undefined;
 						return (
 							<div class={`card${yours(entry()) ? " turn" : ""}`}>
@@ -255,12 +269,15 @@ export function EntryView() {
 												<button
 													type="button"
 													class="secondary"
+													aria-disabled={blocked() !== undefined}
 													title={
-														entry().asker === "agent"
-															? "Close it without answering, then go to the next entry; the session hears of it with your next reply"
-															: "Close it, then go to the next entry"
+														blocked() ??
+														(entry().asker === "agent"
+															? "Close it without answering, along with what's answered below it, then go to the next entry; the session hears of it with your next reply"
+															: "Close it, along with what's answered below it, then go to the next entry")
 													}
 													onClick={() => {
+														if (blocked() !== undefined) return;
 														const id = entry().id;
 														void toast
 															.attempt(() =>

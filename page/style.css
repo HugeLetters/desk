@@ -129,7 +129,8 @@ button .icon {
 	font-weight: 600;
 	pointer-events: none;
 }
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
 	opacity: 0.45;
 	cursor: default;
 }
