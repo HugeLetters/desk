@@ -54,7 +54,9 @@ function fakeContext(home: string, sessions: Array<Session>, options: Record<str
 		}
 	>();
 	const commands = new Map<string, { execute: (input: { sessionID: string }) => Run<void> }>();
-	const hooks: Array<(event: { sessionID: string; tools: Record<string, unknown> }) => Run<void>> = [];
+	const hooks: Array<
+		(event: { sessionID: string; tools: Record<string, unknown>; system: Array<{ text: string }> }) => Run<void>
+	> = [];
 	const storage = new Map<string, unknown>();
 	const synthetic: Array<{ sessionID: string; text: string; description?: string }> = [];
 	const prompts: Array<{ sessionID: string; id: string; text: string }> = [];
@@ -125,9 +127,17 @@ function fakeContext(home: string, sessions: Array<Session>, options: Record<str
 		tools,
 		/** The tools a model request in `sessionID` gets, after the plugin's context hook. */
 		async visible(sessionID: string) {
-			const event = { sessionID, tools: Object.fromEntries([...tools.keys(), "read"].map((name) => [name, {}])) };
+			return (await this.request(sessionID)).tools;
+		},
+		/** A model request in `sessionID` after the plugin's context hook: its tools, and what it adds to the system prompt. */
+		async request(sessionID: string) {
+			const event = {
+				sessionID,
+				tools: Object.fromEntries([...tools.keys(), "read"].map((name) => [name, {}])),
+				system: [] as Array<{ text: string }>,
+			};
 			for (const hook of hooks) await Effect.runPromise(hook(event));
-			return Object.keys(event.tools).sort();
+			return { tools: Object.keys(event.tools).sort(), system: event.system.map((part) => part.text) };
 		},
 		command: (name: string, sessionID: string) => Effect.runPromise(present(commands.get(name)).execute({ sessionID })),
 		tool: (name: string, sessionID: string, input: unknown) =>
@@ -194,7 +204,7 @@ afterAll(async () => {
 });
 
 test("off by default: a session sees no desk tools until /desk-mode turns it on, for its subagents too", async () => {
-	expect(await first.visible("ses_main")).toEqual(["read"]);
+	expect(await first.request("ses_main")).toEqual({ tools: ["read"], system: [] });
 	// With no session in desk mode, the plugin doesn't connect, so nothing has started the service; nor is there a badge.
 	expect(await Effect.runPromise(answering(port))).toBe(false);
 	expect(await first.status("ses_main")).toBeNull();
@@ -211,6 +221,10 @@ test("off by default: a session sees no desk tools until /desk-mode turns it on,
 	// No address (and so no token) in it: the TUI prints it as plain text.
 	expect(present(first.synthetic.at(-1)).description).toBe("Desk mode on");
 	expect(await first.visible("ses_main")).toEqual([...desk, "read"]);
+	// Every request says, in the system prompt, that the desk is where the user reads posts: not to retell them in chat.
+	expect((await first.request("ses_main")).system).toEqual([
+		expect.stringContaining("Don't summarize, list or explain"),
+	]);
 	// The rarely needed ones are in Code Mode; the rest are direct tools.
 	expect(desk.filter((name) => present(first.tools.get(name)).options?.codemode !== false)).toEqual([
 		"desk_adopt",

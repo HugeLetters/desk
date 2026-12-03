@@ -23,6 +23,15 @@ import * as Sessions from "./sessions";
 const posted =
 	"The user reads it on the desk: don't restate it in chat. At most name it by its title, plus what isn't on the desk (what you do next, what you wait on).";
 
+/**
+ * In the system prompt of every request a session in desk mode makes. The desk-mode notice is one message, long gone
+ * from a big session's window (or compacted away), and `posted`, in a tool's result, reads as data, not an
+ * instruction: with both, agents still retold nearly every post in chat. The system prompt is always there, and what
+ * an agent follows; it's the same from request to request, so the prompt cache keeps it.
+ */
+const inDeskMode =
+	"Desk mode is on in this session: the user reads what you post with desk_ask or desk_answer on the desk, not in chat. Your chat text is for what isn't on the desk. After posting, name the post by its title at most, and add only what you do next or what you wait on, in a sentence or two. Don't summarize, list or explain a post's content in chat: not at the end of a turn, and not when passing on a subagent's result you've posted.";
+
 export interface Context extends Pick<Plugin.Context, "tool" | "session"> {}
 
 const media =
@@ -209,7 +218,8 @@ export const register = Effect.fn("register")(function* (ctx: Context, desk: Des
 			Effect.orElseSucceed(desk.modes.on(event.sessionID), () => false),
 			(on) => {
 				// The hook's request is edited in place: that's how OpenCode's hooks answer.
-				if (!on) for (const name of names) delete event.tools[name];
+				if (on) event.system.push({ type: "text", text: inDeskMode });
+				else for (const name of names) delete event.tools[name];
 			},
 		),
 	);
