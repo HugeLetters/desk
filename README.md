@@ -183,7 +183,6 @@ The answer.
 - **Session and directory:** the top-level session the entry belongs to (a subagent's question goes to the session above it) and where it works. Relative paths in the entry's Markdown resolve against the directory (`/files/<id>/<path>` on the page).
 - **Outbox and delivery:** present only while the user's text hasn't reached the session. Entries sharing an outbox go out as one message (one per session per Submit).
 - **Parents:** set once, never changed, and on the same desk; a top-level entry may be adopted once (`desk_adopt`), never into its own subtree.
-- **PR questions:** `desk_ask` with a `pr:<n>` label and no `parent` files the entry under the newest unresolved top-level `review` + `pr:<n>` entry on the asker's desk.
 - **Priority:** `critical`, `high`, `normal` (absent), `low`. Follow-ups inherit their parent's unless given one.
 - **Order:** priority, then each tree post-order (follow-ups before what they hang under), trees by `created`.
 

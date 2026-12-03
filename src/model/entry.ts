@@ -56,7 +56,7 @@ const rank = { critical: 0, high: 1, normal: 2, low: 3 } as const;
 
 /**
  * The desk's order: priority first; within a priority, an entry after everything in its own subtree, since the user
- * answers bottom-up (a PR's questions before its review). Each tree is walked post-order (follow-ups by `created`,
+ * answers bottom-up (follow-ups before what they follow up on). Each tree is walked post-order (follow-ups by `created`,
  * each before the entry it hangs under), trees by their root's `created`; that walk breaks ties within a priority.
  * Pass the whole desk and filter afterwards: an entry whose parent isn't in `entries` counts as a root.
  */
@@ -150,7 +150,7 @@ export const answerer = (entry: Pick<Entry, "asker">): Party => (entry.asker ===
 
 /**
  * Whose move it is: the answerer while open, the asker while answered, nobody once resolved. What's open below an
- * entry doesn't change that; the desk's order puts it first (a PR's questions before its review).
+ * entry doesn't change that; the desk's order puts it first (follow-ups before what they follow up on).
  */
 export const waitingOn = (entry: Pick<Entry, "asker" | "status">): Party | null =>
 	entry.status === "resolved" ? null : entry.status === "open" ? answerer(entry) : entry.asker;
@@ -188,7 +188,7 @@ export function descendants(entries: ReadonlyArray<Entry>, root: Pick<Entry, "id
 
 /**
  * Entries deeper than the direct children of `root` (grandchildren and below) that wait on the user, in the desk's order:
- * the unanswered questions a PR review's direct follow-ups don't show.
+ * the unanswered questions an entry's direct follow-ups don't show.
  */
 export function openBelow(entries: ReadonlyArray<Entry>, root: Pick<Entry, "id">): ReadonlyArray<Entry> {
 	const below = new Set(descendants(entries, root, 2));

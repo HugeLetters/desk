@@ -23,7 +23,7 @@ import * as Sessions from "./sessions";
  * retold nearly every post in chat. It's the same text every request, so the prompt cache keeps it.
  */
 const inDeskMode = `Desk mode is on: the user reads and answers on the desk; chat is for what isn't there.
-- Everything for the user goes on the desk (desk_ask): questions, decisions, reviews, what you tell them, and replies. A reply to an entry is desk_answer for their question, else a follow-up under it; a reply to something they said in chat is a new entry, unless they ask for it in chat.
+- Everything for the user goes on the desk: questions, decisions, reviews, what you tell them, and replies. A reply to an entry goes on that entry; a reply to something they said in chat is a new entry, unless they ask for it in chat.
 - One entry per question or decision. A reply that raises several things gets a follow-up for each.
 - In chat to the user, name a post by its title, and add only what you do next or wait on, in a sentence or two. A subagent's final message goes to the agent that started it: report fully there.
 - The user's answers arrive as messages in this session, one \`## <id>\` section per entry. \`Resolved by the user\` means they marked it done instead of answering: nothing to acknowledge.`;
@@ -84,12 +84,17 @@ const tools = (ctx: Context, desk: Desk) => {
 	return [
 		define({
 			name: "desk_ask",
-			description: `Post on the desk. Follow up on an entry with parent. A PR's question (label pr:<n>) without a parent goes under that PR's review entry (labelled review, top-level). Each top-level session has its own desk, shared with its subagents; a parent must be on it. Rarer tools, found with Code Mode's search: desk_adopt (file an entry under another), desk_prioritize, desk_claim (take over a gone session's desk). ${media}`,
+			description: `Post on the desk. Each top-level session has its own desk, shared with its subagents. Rarer tools, found with Code Mode's search: desk_adopt (file an entry under another), desk_prioritize, desk_claim (take over a gone session's desk). ${media}`,
 			input: Schema.Struct({
 				title: described(Schema.String, "One line: the question itself."),
 				body: described(Schema.String, "Context, options and your recommendation, in Markdown."),
-				labels: Schema.optional(described(Schema.Array(Schema.String), "Short topic tags, e.g. glossary, review.")),
-				parent: Schema.optional(described(EntryId, "The id of the entry this follows up on.")),
+				labels: Schema.optional(described(Schema.Array(Schema.String), "Short topic tags, e.g. glossary, ux.")),
+				parent: Schema.optional(
+					described(
+						EntryId,
+						"The entry this follows up on, on this desk: how you reply to an entry, unless it's the user's question (desk_answer).",
+					),
+				),
 				priority: Schema.optional(
 					described(
 						Priority,
@@ -102,18 +107,14 @@ const tools = (ctx: Context, desk: Desk) => {
 				Effect.fnUntraced(function* (question: Question, sessionID) {
 					const by = yield* agent(sessionID);
 					const asked = yield* service((client) => client.ask({ by, question }));
-					const where =
-						asked.parent === null
-							? "top-level"
-							: `under ${asked.parent}${question.parent === undefined ? " (the PR's review entry)" : ""}`;
-					return `Asked ${asked.id}, ${where}.`;
+					return `Asked ${asked.id}${asked.parent === null ? "" : `, under ${asked.parent}`}.`;
 				}),
 			),
 		}),
 		define({
 			name: "desk_adopt",
 			description:
-				"File a top-level entry (one without a parent) under another entry, e.g. a PR's question asked before its review entry existed. Only once: an entry's parent never changes after that.",
+				"File a top-level entry under another, e.g. one that turned out to belong to an earlier thread. Only once: an entry's parent never changes after that.",
 			input: Schema.Struct({
 				id: EntryId,
 				parent: described(EntryId, "The entry to file it under; not inside the entry's own subtree."),
@@ -126,7 +127,8 @@ const tools = (ctx: Context, desk: Desk) => {
 		}),
 		define({
 			name: "desk_answer",
-			description: "Answer a question the user asked on the desk (Markdown, as in desk_ask).",
+			description:
+				"Answer the user's own question on the desk (Markdown, as in desk_ask). To reply to an entry of yours, use desk_ask with it as parent.",
 			input: Schema.Struct({ id: EntryId, body: described(Schema.String, "The answer, in Markdown.") }),
 			options: { codemode: false },
 			execute: tool((input: { id: EntryId; body: string }, sessionID) =>

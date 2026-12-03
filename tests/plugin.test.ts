@@ -235,7 +235,7 @@ test("off by default: a session sees no desk tools until /desk-mode turns it on,
 test("the plugin started the service, detached, in its store; a subagent's question belongs to its root session", async () => {
 	expect(await Effect.runPromise(answering(port))).toBe(true);
 	const result = await first.tool("desk_ask", "ses_sub", { title: "From a subagent?", body: "Details." });
-	const id = present(present(/Asked ([0-9a-f-]{36}), top-level\./.exec(result.content))[1]);
+	const id = present(present(/Asked ([0-9a-f-]{36})\./.exec(result.content))[1]);
 	const text = await readFile(join(home, `${id}.md`), "utf8");
 	expect(text).toContain("session: ses_main\n");
 	expect(text).toContain('directory: "/work/phantom"\n');

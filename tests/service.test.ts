@@ -150,18 +150,6 @@ describe("entries", () => {
 		await service.rpc((client) => client.resolve({ by: agent("ses_a"), id: asked.id }));
 		expect(await entryFiles()).toEqual([]);
 	});
-
-	test("a PR's question goes under that project's review entry", async () => {
-		const plugin = service.plugin();
-		const asker = { session: S("ses_a"), directory: D("/w") };
-		const review = await plugin.request("ask", {
-			by: asker,
-			question: question("Review PR #7", { labels: ["pr:7", "review"] }),
-		});
-		const q = await plugin.request("ask", { by: asker, question: question("Q", { labels: ["pr:7"] }) });
-		expect(q.parent).toBe(review.id);
-		expect(review.parent).toBeNull();
-	});
 });
 
 describe("delivery", () => {
@@ -665,29 +653,6 @@ describe("desks", () => {
 			question: question("Mine?"),
 		});
 		await expect(plugin.request("adopt", { id: mine.id, parent: theirs.id })).rejects.toThrow("another session's desk");
-	});
-
-	test("a PR's question is filed under its review entry on the asker's desk only", async () => {
-		const plugin = service.plugin();
-		const elsewhere = await plugin.request("ask", {
-			by: { session: S("ses_a"), directory: D("/w") },
-			question: question("Review PR #7", { labels: ["review", "pr:7"] }),
-		});
-		const asked = await plugin.request("ask", {
-			by: { session: S("ses_b"), directory: D("/w") },
-			question: question("About #7?", { labels: ["pr:7"] }),
-		});
-		expect(asked.parent).toBeNull();
-		const own = await plugin.request("ask", {
-			by: { session: S("ses_b"), directory: D("/w") },
-			question: question("Review PR #7 here", { labels: ["review", "pr:7"] }),
-		});
-		const filed = await plugin.request("ask", {
-			by: { session: S("ses_b"), directory: D("/w") },
-			question: question("And now?", { labels: ["pr:7"] }),
-		});
-		expect(filed.parent).toBe(own.id);
-		expect(filed.parent).not.toBe(elsewhere.id);
 	});
 
 	test("a session claims another's desk: its entries and their undelivered answers become the claimer's; refused while that session is in desk mode", async () => {

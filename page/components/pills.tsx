@@ -13,7 +13,7 @@ export const Unknown = (props: { session: string }) => (
 	</span>
 );
 
-/** An entry's status, whether its text is delivered, whose turn it is, and (on a review) how much is open below it. */
+/** An entry's status, whether its text is delivered, whose turn it is, and how much is open below it. */
 export const Pills = (props: { entry: Entry }) => {
 	const desk = useDesk();
 	return (
@@ -32,7 +32,7 @@ export const Pills = (props: { entry: Entry }) => {
 			<Show when={yours(props.entry)}>
 				<span class="pill yours">your turn</span>
 			</Show>
-			<Show when={props.entry.labels.includes("review") && openUnder(desk.view.entries(), props.entry).length}>
+			<Show when={openUnder(desk.view.entries(), props.entry).length}>
 				{(count) => (
 					<span class="below" title="Entries below this one that aren't resolved yet">
 						{count()} open below

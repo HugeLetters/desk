@@ -55,7 +55,6 @@ export interface Question {
 	readonly title: string;
 	readonly body: string;
 	readonly labels?: ReadonlyArray<string> | undefined;
-	/** Omitted with a `pr:<n>` label: the PR's review root, if there is one (see `reviewRoot`). */
 	readonly parent?: EntryId | undefined;
 	/** Default: the parent's, else normal. */
 	readonly priority?: Priority | undefined;
@@ -67,35 +66,13 @@ export interface Asker {
 	readonly directory: AbsolutePath;
 }
 
-/**
- * The newest unresolved top-level entry labelled `review` and the question's `pr:<n>`: where a PR's questions belong.
- * An entry labelled `review` is itself a review root, so it has none. Pass the asker's desk: only its entries count.
- */
-export function reviewRoot(all: Entries, labels: ReadonlyArray<string>): Entry | undefined {
-	if (labels.includes("review")) return undefined;
-	return labels
-		.filter((label) => /^pr:\d+$/.test(label))
-		.flatMap((pr) =>
-			all.filter(
-				(entry) =>
-					entry.parent === null &&
-					entry.status !== "resolved" &&
-					entry.labels.includes("review") &&
-					entry.labels.includes(pr),
-			),
-		)
-		.sort((a, b) => (a.created < b.created ? 1 : a.created > b.created ? -1 : 0))[0];
-}
-
 export class Desk extends Context.Service<
 	Desk,
 	{
 		/** Something may have changed: read again. Once at the start, then after every change and anyone else's edit. */
 		readonly changes: Stream.Stream<void>;
 		readonly entries: Effect.Effect<Entries>;
-		/**
-		 * An agent asks, on its session's desk: a PR's review root is looked for there, and a `parent` must be there too.
-		 */
+		/** An agent asks, on its session's desk; a `parent` must be there too. */
 		readonly ask: (asker: Asker, question: Question) => Effect.Effect<Entry, Refusal>;
 		/**
 		 * Files a top-level entry under `parent` (on the same desk, not in its own subtree); an entry's parent never
@@ -223,13 +200,7 @@ export class Desk extends Context.Service<
 				ask: (asker, question) =>
 					storage.transact(
 						Effect.fnUntraced(function* (all, store) {
-							const parent =
-								question.parent === undefined
-									? reviewRoot(
-											all.filter((entry) => entry.session === asker.session),
-											question.labels ?? [],
-										)
-									: yield* find(all, question.parent);
+							const parent = question.parent === undefined ? undefined : yield* find(all, question.parent);
 							if (parent && parent.session !== asker.session) return yield* new OtherDesk({ id: parent.id });
 
 							const entry: Entry = {
