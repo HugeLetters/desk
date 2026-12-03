@@ -265,7 +265,7 @@ describe("delivery", () => {
 		];
 		expect(toA.text).toContain(`## ${a.id} Answered: A?\n\nyes`);
 		// Where to reply is said with it: on the desk, under the entry.
-		expect(toA.text).toContain("Reply there too: a follow-up under the entry (desk_ask with its id as parent)");
+		expect(toA.text).toMatch(/^From the desk:/);
 		expect(toA.text).toContain(`## ${a2.id} Answered: A2?\n\nalso`);
 		expect(toA.id).toStartWith("msg_");
 		expect(toA.delivery).toBe("queue");

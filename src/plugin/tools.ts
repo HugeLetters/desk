@@ -17,25 +17,21 @@ import type { Modes } from "./modes";
 import * as Sessions from "./sessions";
 
 /**
- * Said with what an agent posts, where it writes its next words: agents restated their posts in chat (a recap after
- * nearly every one, over a third of their chat text), though the desk-mode notice and desk_ask's description say not to.
+ * The desk's rules, in the system prompt of every request a session in desk mode makes (its subagents' too): their one
+ * source. The system prompt is always there, unlike the desk-mode notice (one message, gone from a big session's window
+ * or compacted away), and it's what agents follow, unlike a tool's result (data): with the rules only in those, agents
+ * retold nearly every post in chat. It's the same text every request, so the prompt cache keeps it.
  */
-const posted =
-	"The user reads it on the desk: don't restate it in chat. At most name it by its title, plus what isn't on the desk (what you do next, what you wait on).";
-
-/**
- * In the system prompt of every request a session in desk mode makes. The desk-mode notice is one message, long gone
- * from a big session's window (or compacted away), and `posted`, in a tool's result, reads as data, not an
- * instruction: with both, agents still retold nearly every post in chat. The system prompt is always there, and what
- * an agent follows; it's the same from request to request, so the prompt cache keeps it.
- */
-const inDeskMode =
-	"Desk mode is on in this session: the user reads what you post with desk_ask or desk_answer on the desk, not in chat. Your chat text is for what isn't on the desk. After posting, name the post by its title at most, and add only what you do next or what you wait on, in a sentence or two. Don't summarize, list or explain a post's content in chat: not at the end of a turn, and not when passing on a subagent's result you've posted.";
+const inDeskMode = `Desk mode is on: the user reads and answers on the desk; chat is for what isn't there.
+- Everything for the user goes on the desk (desk_ask): questions, decisions, reviews, what you tell them, and replies. A reply to an entry is desk_answer for their question, else a follow-up under it; a reply to something they said in chat is a new entry, unless they ask for it in chat.
+- One entry per question or decision. A reply that raises several things gets a follow-up for each.
+- In chat to the user, name a post by its title, and add only what you do next or wait on, in a sentence or two. A subagent's final message goes to the agent that started it: report fully there.
+- The user's answers arrive as messages in this session, one \`## <id>\` section per entry. \`Resolved by the user\` means they marked it done instead of answering: nothing to acknowledge.`;
 
 export interface Context extends Pick<Plugin.Context, "tool" | "session"> {}
 
 const media =
-	"Markdown: text, code fences, ```mermaid diagrams, images and GIFs (![alt](path)), video (![alt](clip.mp4)). Link files by path relative to the session's directory, e.g. ![icon](design/icons/01.png).";
+	"Markdown, with code fences, ```mermaid diagrams, and images, GIFs and video by image syntax (![alt](path)). Link files by path relative to the session's directory.";
 
 const described = <S extends Schema.Top>(schema: S, description: string) => schema.annotate({ description });
 
@@ -88,7 +84,7 @@ const tools = (ctx: Context, desk: Desk) => {
 	return [
 		define({
 			name: "desk_ask",
-			description: `Ask the user a question, request a review, or reply to them, on the desk. With desk mode on, every question for the user goes here, never in chat, where it gets lost among out-of-order answers. One entry is one question or decision, so the user can answer and resolve each on its own: with several, file one entry each (siblings under the same parent), even when they come up together. The same goes for replies: when the user's answer raises several things, follow up on each in its own entry. The user answers on the desk page; the answer arrives later as a message in this session's top-level session. They may instead mark an entry done without answering; you're told with their next reply (a "Resolved by the user" section), so no entry needs an ack. Use parent to follow up on an entry. A PR's questions (label pr:<n>) are filed under that PR's review entry automatically when parent is omitted; an entry labelled review is itself a PR's review entry and stays top-level. The user reads the whole question on the desk: in chat, refer to it by its title instead of repeating its content. Each top-level session has its own desk; a parent must be on it. To file an entry under another later (desk_adopt), change its priority (desk_prioritize) or take over a gone session's desk (desk_claim), find those tools with Code Mode's search. ${media}`,
+			description: `Post on the desk. Follow up on an entry with parent. A PR's question (label pr:<n>) without a parent goes under that PR's review entry (labelled review, top-level). Each top-level session has its own desk, shared with its subagents; a parent must be on it. Rarer tools, found with Code Mode's search: desk_adopt (file an entry under another), desk_prioritize, desk_claim (take over a gone session's desk). ${media}`,
 			input: Schema.Struct({
 				title: described(Schema.String, "One line: the question itself."),
 				body: described(Schema.String, "Context, options and your recommendation, in Markdown."),
@@ -97,7 +93,7 @@ const tools = (ctx: Context, desk: Desk) => {
 				priority: Schema.optional(
 					described(
 						Priority,
-						"critical (a decision blocking work right now, e.g. the disk is full), high, normal or low; the user sees higher priority first. Default: the parent's.",
+						"critical (blocking work right now), high, normal or low; the user sees higher first. Default: the parent's.",
 					),
 				),
 			}),
@@ -110,7 +106,7 @@ const tools = (ctx: Context, desk: Desk) => {
 						asked.parent === null
 							? "top-level"
 							: `under ${asked.parent}${question.parent === undefined ? " (the PR's review entry)" : ""}`;
-					return `Asked ${asked.id}, ${where}. ${posted}`;
+					return `Asked ${asked.id}, ${where}.`;
 				}),
 			),
 		}),
@@ -130,19 +126,19 @@ const tools = (ctx: Context, desk: Desk) => {
 		}),
 		define({
 			name: "desk_answer",
-			description: "Answer a question the user asked on the desk. Markdown, as in desk_ask.",
+			description: "Answer a question the user asked on the desk (Markdown, as in desk_ask).",
 			input: Schema.Struct({ id: EntryId, body: described(Schema.String, "The answer, in Markdown.") }),
 			options: { codemode: false },
 			execute: tool((input: { id: EntryId; body: string }, sessionID) =>
 				Effect.flatMap(agent(sessionID), (by) => service((client) => client.answer({ by, ...input }))).pipe(
-					Effect.as(`Answered ${input.id}. ${posted}`),
+					Effect.as(`Answered ${input.id}.`),
 				),
 			),
 		}),
 		define({
 			name: "desk_resolve",
 			description:
-				"Mark one of your own desk questions done, once its outcome is applied (glossary, ADR, issue, code). Refused while anything below it is unresolved (the error lists those ids): resolve or wait for them first. The user can mark your entries done too; you learn that with their next reply (a `## … Resolved by the user` section), so don't ask them to confirm. Resolved entries without open follow-ups leave the desk.",
+				"Mark one of your own entries done, once its outcome is applied (glossary, ADR, issue, code). Refused while anything below it is unresolved; the error lists those ids.",
 			input: Schema.Struct({ id: EntryId }),
 			options: { codemode: false },
 			execute: tool((input: { id: EntryId }, sessionID) =>
@@ -153,8 +149,7 @@ const tools = (ctx: Context, desk: Desk) => {
 		}),
 		define({
 			name: "desk_prioritize",
-			description:
-				"Change an entry's priority (critical, high, normal, low): the user sees higher priority first, e.g. bump a main PR's review thread. With subtree, the entry and everything below it.",
+			description: "Change an entry's priority; the user sees higher first. With subtree, everything below it too.",
 			input: Schema.Struct({ id: EntryId, priority: Priority, subtree: Schema.optional(Schema.Boolean) }),
 			// Rarely needed: in Code Mode, out of every request's tool list (`desk_ask` names it).
 			options: { codemode: true },
@@ -167,7 +162,7 @@ const tools = (ctx: Context, desk: Desk) => {
 		define({
 			name: "desk_list",
 			description:
-				"Show this session's desk (its subagents share it): every unresolved entry, one line each (id, title, [status, whose turn, priority, from the user]), or one entry in full when id is given (with the entries it hangs under and its follow-ups as one line each). Entry ids are full UUIDs; the user may paste one.",
+				"Show this session's desk: every unresolved entry, one line each, or with id, that entry in full. Ids are full UUIDs; the user may paste one.",
 			input: Schema.Struct({ id: Schema.optional(EntryId) }),
 			options: { codemode: false },
 			execute: tool((input: { id?: EntryId | undefined }, sessionID) =>
@@ -179,7 +174,7 @@ const tools = (ctx: Context, desk: Desk) => {
 		define({
 			name: "desk_claim",
 			description:
-				"Take over another session's desk: every entry of that session (open questions, undelivered answers) becomes this session's, so this session can list, answer and resolve them, and their answers come here. For a desk left by a session that's gone (the page shows it as unknown). Refused while that session is in desk mode.",
+				"Take over the desk of a session that's gone (the page shows it as unknown): its entries become this session's, and their answers come here. Refused while that session is in desk mode.",
 			input: Schema.Struct({ from: described(SessionID, "The session whose desk to take over (ses_…).") }),
 			// Rarely needed: in Code Mode, out of every request's tool list (`desk_ask` names it).
 			options: { codemode: true },
