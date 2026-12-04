@@ -8,6 +8,7 @@ import {
 	next,
 	openBelow,
 	openUnder,
+	openUnderCounts,
 	ordered,
 	parse,
 	serialize,
@@ -176,6 +177,9 @@ test("Open further down: entries below the direct children that wait on the user
 	expect<unknown>(openBelow(entries, { id: E("root") }).map((x) => x.id)).toEqual(["deepest", "deep1", "deep2"]);
 	expect<unknown>(openBelow(entries, { id: E("deepest") })).toEqual([]);
 	expect<unknown>(openBelow(entries, { id: E("elsewhere") }).map((x) => x.id)).toEqual([]);
+	// The whole desk's counts in one pass agree with openUnder, entry by entry.
+	const counts = openUnderCounts(entries);
+	for (const entry of entries) expect(counts.get(entry.id) ?? 0).toBe(openUnder(entries, entry).length);
 	// openUnder counts everything unresolved at any depth, whoever it waits on
 	expect<unknown>(openUnder(entries, { id: E("root") }).map((x) => x.id)).toEqual([
 		"deepest",

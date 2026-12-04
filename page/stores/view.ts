@@ -6,7 +6,7 @@ import * as Stream from "effect/Stream";
 import { type Accessor, createEffect, createMemo, on, onCleanup } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import type { View } from "../../src/api/api";
-import { type Entry, waitingFor } from "../../src/model/entry";
+import { type Entry, openUnderCounts, waitingFor } from "../../src/model/entry";
 import { deliveryFailed } from "../../src/model/wording";
 import * as Rpc from "../rpc";
 
@@ -54,7 +54,11 @@ export const createView = (desk: Accessor<string | undefined>, onView: (view: Vi
 	const entries = () => (state.view && (state.view.desk?.session ?? undefined) === desk() ? state.view.entries : []);
 	const mine = createMemo(() => waitingFor(entries(), "user"));
 	const theirs = createMemo(() => waitingFor(entries(), "agent"));
-	const byId = (id: string) => entries().find((entry) => entry.id === id);
+	const index = createMemo(() => new Map(entries().map((entry) => [entry.id, entry])));
+	const byId = (id: string) => index().get(id as Entry["id"]);
+	const counts = createMemo(() => openUnderCounts(entries()));
+	/** How many entries below it aren't resolved yet. */
+	const openUnder = (entry: Entry) => counts().get(entry.id) ?? 0;
 
 	/** Whether the entry's session is out of desk mode: its text waits until the session turns it on. */
 	const outOfDeskMode = (entry: Entry) => !state.view?.deskMode.includes(entry.session);
@@ -74,5 +78,5 @@ export const createView = (desk: Accessor<string | undefined>, onView: (view: Vi
 			: "Your text hasn't reached the session yet: no connected OpenCode knows it. It goes out when one does.";
 	};
 
-	return { state, entries, mine, theirs, byId, outOfDeskMode, failure, undelivered };
+	return { state, entries, mine, theirs, byId, openUnder, outOfDeskMode, failure, undelivered };
 };

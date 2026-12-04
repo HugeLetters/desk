@@ -1,6 +1,6 @@
 /** @jsxImportSource solid-js */
 import { Show } from "solid-js";
-import { type Entry, openUnder } from "../../src/model/entry";
+import type { Entry } from "../../src/model/entry";
 import { useDesk, yours } from "../desk";
 
 /** A desk whose session no connected OpenCode knows: it may be gone, and another session can claim its desk. */
@@ -32,7 +32,7 @@ export const Pills = (props: { entry: Entry }) => {
 			<Show when={yours(props.entry)}>
 				<span class="pill yours">your turn</span>
 			</Show>
-			<Show when={openUnder(desk.view.entries(), props.entry).length}>
+			<Show when={desk.view.openUnder(props.entry)}>
 				{(count) => (
 					<span class="below" title="Entries below this one that aren't resolved yet">
 						{count()} open below

@@ -64,11 +64,18 @@ export function ordered<E extends Pick<Entry, "id" | "parent" | "priority" | "cr
 	entries: ReadonlyArray<E>,
 ): Array<E> {
 	const byCreated = [...entries].sort((a, b) => (a.created < b.created ? -1 : a.created > b.created ? 1 : 0));
-	const postOrder = (entry: E): Array<E> => [
-		...byCreated.filter((child) => child.parent === entry.id).flatMap(postOrder),
-		entry,
-	];
-	const walked = byCreated.filter((entry) => !entries.some((other) => other.id === entry.parent)).flatMap(postOrder);
+	// Each entry's follow-ups, looked up rather than searched for: a desk has hundreds of entries, and the page orders
+	// them many times a render.
+	const children = new Map<string, Array<E>>();
+	for (const entry of byCreated)
+		if (entry.parent !== null) children.set(entry.parent, [...(children.get(entry.parent) ?? []), entry]);
+	const ids = new Set(entries.map((entry) => entry.id));
+	const walked: Array<E> = [];
+	const postOrder = (entry: E): void => {
+		for (const child of children.get(entry.id) ?? []) postOrder(child);
+		walked.push(entry);
+	};
+	for (const entry of byCreated) if (entry.parent === null || !ids.has(entry.parent)) postOrder(entry);
 
 	// Entries in a cycle of parents (only a hand-edited file makes one) have no root to be walked from: last.
 	const seen = new Set(walked);
@@ -177,13 +184,22 @@ export function next(
 
 /** Everything below `root` at depth `from` or deeper (1: its follow-ups), in no particular order. */
 export function descendants(entries: ReadonlyArray<Entry>, root: Pick<Entry, "id">, from = 1): ReadonlyArray<Entry> {
-	const below = (ids: ReadonlySet<EntryId>, depth: number): Array<Entry> => {
-		const children = entries.filter((entry) => entry.parent !== null && ids.has(entry.parent));
-		return children.length === 0
+	const children = new Map<EntryId, Array<Entry>>();
+	for (const entry of entries)
+		if (entry.parent !== null) children.set(entry.parent, [...(children.get(entry.parent) ?? []), entry]);
+	const below = (ids: ReadonlyArray<EntryId>, depth: number): Array<Entry> => {
+		const level = ids.flatMap((id) => children.get(id) ?? []);
+		return level.length === 0
 			? []
-			: [...(depth >= from ? children : []), ...below(new Set(children.map((child) => child.id)), depth + 1)];
+			: [
+					...(depth >= from ? level : []),
+					...below(
+						level.map((child) => child.id),
+						depth + 1,
+					),
+				];
 	};
-	return below(new Set([root.id]), 1);
+	return below([root.id], 1);
 }
 
 /**
@@ -199,6 +215,25 @@ export function openBelow(entries: ReadonlyArray<Entry>, root: Pick<Entry, "id">
 export function openUnder(entries: ReadonlyArray<Entry>, root: Pick<Entry, "id">): ReadonlyArray<Entry> {
 	const below = new Set(descendants(entries, root));
 	return ordered(entries).filter((entry) => below.has(entry) && entry.status !== "resolved");
+}
+
+/**
+ * How many entries below each entry, at any depth, aren't resolved yet ({@link openUnder}'s length), for a whole desk
+ * in one pass: the page shows it on every entry, and one `openUnder` per entry is quadratic, too slow on a big desk.
+ */
+export function openUnderCounts(entries: ReadonlyArray<Entry>): ReadonlyMap<EntryId, number> {
+	const counts = new Map<EntryId, number>();
+	const byId = new Map(entries.map((entry) => [entry.id, entry]));
+	for (const entry of entries) {
+		if (entry.status === "resolved") continue;
+		// Up its parents, counting it once for each (a hand-edited cycle stops where it started).
+		const seen = new Set<EntryId>([entry.id]);
+		for (let up = entry.parent; up !== null && !seen.has(up); up = byId.get(up)?.parent ?? null) {
+			seen.add(up);
+			counts.set(up, (counts.get(up) ?? 0) + 1);
+		}
+	}
+	return counts;
 }
 
 /** What an entry hangs under, from its root down. */
