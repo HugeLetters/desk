@@ -25,6 +25,7 @@ import * as Sessions from "./sessions";
 const inDeskMode = `Desk mode is on: the user reads and answers on the desk; chat is for what isn't there.
 - Everything for the user goes on the desk: questions, decisions, reviews, what you tell them, and replies. A reply to an entry goes on that entry; a reply to something they said in chat is a new entry, unless they ask for it in chat.
 - One entry per question or decision. A reply that raises several things gets a follow-up for each.
+- Your entry stays on the user's desk until you mark it done. Once their answer is applied (the code changed, the issue filed, the decision recorded) or needs nothing more, mark it done in the same turn.
 - In chat to the user, name a post by its title, and add only what you do next or wait on, in a sentence or two. A subagent's final message goes to the agent that started it: report fully there.
 - The user's answers arrive as messages in this session, one \`## <id>\` section per entry. \`Resolved by the user\` means they marked it done instead of answering: nothing to acknowledge.`;
 
