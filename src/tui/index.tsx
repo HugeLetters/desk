@@ -16,6 +16,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as ChildProcess from "effect/process/ChildProcess";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { SessionID } from "../model/entry";
@@ -73,17 +74,18 @@ function Badge(props: { theme: Context["theme"]; status: Status | null; open: (p
 }
 
 /**
- * The badge in the footer, for as long as it runs: the settings, and the slot, each session's badge in it asked of the
- * plugin instance in that session's directory, and asked again when that instance says something changed.
+ * The desk in the TUI, for as long as it runs: the settings; the footer slot, each session's badge in it asked of the
+ * plugin instance in that session's directory, and asked again when that instance says something changed; and the
+ * palette's "Open desk", for the session on screen while it has a badge.
  */
-const badge = Effect.fn("badge")(function* (context: Context) {
+const deskUi = Effect.fn("deskUi")(function* (context: Context) {
 	// A setting that isn't valid: no badge (the plugin's server part says what to fix), and the reason, once, in the log.
-	const settings = yield* Settings.all.pipe(Effect.catchTag("InvalidSetting", Effect.succeed));
-	if (settings instanceof Settings.InvalidSetting) {
-		return yield* Effect.logError(`desk: no badge. ${invalidSetting(settings.name, settings.message)}`);
+	const settings = yield* Effect.result(Settings.all);
+	if (Result.isFailure(settings)) {
+		return yield* Effect.logError(`desk: no badge. ${invalidSetting(settings.failure.name, settings.failure.message)}`);
 	}
 
-	const { opener } = settings;
+	const { opener } = settings.success;
 	const client = rpcClient(BadgeRpc, context);
 	const run = yield* FiberSet.makeRuntime<ChildProcessSpawner.ChildProcessSpawner>();
 
@@ -123,10 +125,13 @@ const badge = Effect.fn("badge")(function* (context: Context) {
 
 	/** Each time OpenCode's server reconnects, while the stream runs. */
 	const reconnects = Stream.callback<void>((queue) =>
-		Effect.acquireRelease(
-			Effect.sync(() => context.data.on("server.connected", () => void Queue.offerUnsafe(queue, undefined))),
-			(unsubscribe) => Effect.sync(unsubscribe),
-		),
+		Effect.gen(function* () {
+			const offer = yield* FiberSet.makeRuntime();
+			yield* Effect.acquireRelease(
+				Effect.sync(() => context.data.on("server.connected", () => offer(Queue.offer(queue, undefined)))),
+				(unsubscribe) => Effect.sync(unsubscribe),
+			);
+		}),
 	);
 
 	yield* Effect.acquireRelease(
@@ -134,24 +139,17 @@ const badge = Effect.fn("badge")(function* (context: Context) {
 			context.ui.slot({
 				append: "prompt.footer.status",
 				render: (slot) => {
-					const [status, setStatus] = createSignal<Status | null>(null);
 					/** Where the session works: its plugin instance is the one connected while its desk is in desk mode. */
 					const directory = () =>
 						slot.sessionID === undefined ? undefined : context.data.session.get(slot.sessionID)?.location.directory;
 					createEffect(() => {
 						const session = slot.sessionID;
 						const at = directory();
-						setStatus(null);
 						if (session === undefined || at === undefined) return;
 
 						const following = run(
 							follow(client, SessionID.make(session), at, reconnects).pipe(
-								Stream.runForEach((now) =>
-									Effect.sync(() => {
-										setStatus(now);
-										record(session, now);
-									}),
-								),
+								Stream.runForEach((now) => Effect.sync(() => record(session, now))),
 							),
 						);
 						onCleanup(() => {
@@ -159,6 +157,7 @@ const badge = Effect.fn("badge")(function* (context: Context) {
 							run(Fiber.interrupt(following));
 						});
 					});
+					const status = () => (slot.sessionID === undefined ? null : (shown().get(slot.sessionID) ?? null));
 					return <Badge theme={context.theme} status={status()} open={(page) => run(open(opener, page))} />;
 				},
 			}),
@@ -172,7 +171,7 @@ const badge = Effect.fn("badge")(function* (context: Context) {
 export default Plugin.define({
 	id: "desk",
 	setup(context) {
-		const running = badge(context).pipe(
+		const running = deskUi(context).pipe(
 			Effect.provide([BunServices.layer, Settings.layer(context.options)]),
 			Effect.runFork,
 		);

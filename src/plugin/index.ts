@@ -16,6 +16,7 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { Plugin } from "@opencode/plugin/effect";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { invalidSetting } from "../model/wording";
@@ -34,21 +35,21 @@ export default Plugin.define<Scope.Scope>({
 	id: "desk",
 	effect: Effect.fnUntraced(
 		function* (ctx) {
-			const settings = yield* Settings.all.pipe(Effect.catchTag("InvalidSetting", Effect.succeed));
+			const settings = yield* Settings.all.pipe(Effect.result);
 			const getRootSessionId = yield* Sessions.createRootSessionLookup(ctx);
 			const modes = Modes.make(ctx, getRootSessionId);
 
 			// A setting that isn't valid doesn't crash OpenCode's plugin load, nor is it replaced by a default: the plugin
 			// loads, connects to nothing and starts nothing, and says what to fix to whoever uses the desk.
-			if (settings instanceof Settings.InvalidSetting) {
-				const calls = Calls.unavailable(invalidSetting(settings.name, settings.message));
+			if (Result.isFailure(settings)) {
+				const calls = Calls.unavailable(invalidSetting(settings.failure.name, settings.failure.message));
 				yield* Command.register(ctx, { calls, modes, sync: Effect.void });
 				yield* Tools.register(ctx, { calls, modes, getRootSessionId });
 				yield* Badge.register(ctx, { connection: { links: Stream.make(Option.none()) }, modes, getRootSessionId });
 				return;
 			}
 
-			const { port, files, timeout } = settings;
+			const { port, files, timeout } = settings.success;
 			const { store, registration } = files;
 			const secrets = yield* Secrets;
 			const connection = yield* Connection.make({

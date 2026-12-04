@@ -11,6 +11,7 @@ import { Rpc } from "@opencode/schema/rpc";
 import * as Schema from "effect/Schema";
 import { SessionID } from "../model/entry";
 import type { Identity } from "../shared/type";
+import type { RpcClient } from "../tui/rpc-client";
 
 /** A session's badge: its desk's page, how many entries there wait on the user, and how many of those are critical. */
 export const Status = Schema.Struct({
@@ -39,3 +40,5 @@ export const BadgeRpc = Rpc.define({
 		changed: { schema: Schema.Struct({}) },
 	},
 });
+
+export type BadgeRpc = RpcClient<typeof BadgeRpc>;
