@@ -1,8 +1,10 @@
 /**
- * The desk's API: one RPC group (`effect/rpc`), `DeskApi`, which the service serves and both of its kinds of client
- * call, checked against these schemas on both sides: the page (the user's desk) and the plugin instances (the agents'
- * tools, and the service's way into OpenCode). What the desk refuses comes back as a typed `Refusal`, worded by the
- * client (`wording.ts`). Its version is a hash of its code (`protocol.ts`).
+ * The desk's live API: one RPC group (`effect/rpc`), `DeskApi`, over a WebSocket, for what needs a connection that
+ * stays open: the plugin instances' bridge and the page's view. It's the service's to serve and both of its kinds of
+ * client call, checked against these schemas on both sides: the page (the user's desk) and the plugin instances (the
+ * agents' tools, and the service's way into OpenCode). Everything that is a request and its answer (ask, answer, the
+ * user's drafts…) is the HTTP API's instead (`http-api.ts`), which shares this file's schemas. Its version is a hash
+ * of both files' code (`protocol.ts`).
  *
  * The caller is named in each request whose rules depend on who's calling (`by`): an agent, in its (top-level) session
  * and the directory that session works in, or the user. It's data, not a credential: everything runs locally, as the
@@ -13,13 +15,13 @@
  * holds `attach` open for as long as it's connected: the attachment lives exactly as long as that stream. The service
  * can't call a client, so its calls into the plugin's OpenCode (look a session up, prompt one) go out on that stream as
  * `ServiceCall`s, and the plugin answers each with `reply`; `modes` and `moved` keep the service up to date. The page
- * doesn't call those: it holds `view` open instead, and sends the user's drafts over HTTP ({@link Reply}).
+ * doesn't call those: it holds `view` open instead.
  */
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
 import { Delivery, Entry, EntryId, MessageID, type Party, Priority, SessionID } from "../model/entry";
-import { DeliveryFailed, Refusal } from "../model/errors";
+import { DeliveryFailed } from "../model/errors";
 import { AbsolutePath } from "../model/paths";
 import type { Identity } from "../shared/type";
 
@@ -91,9 +93,9 @@ export const Draft = Schema.Struct({ entry: EntryId, text: Schema.String });
 export interface Draft extends Identity<typeof Draft.Type> {}
 
 /**
- * The user's drafts, sent: not over the WebSocket but as one `multipart/form-data` POST to `replyPath` (`routes.ts`), so their
- * files stream to disk whatever their size. Its `reply` field is this, as JSON, first; each file follows as a part
- * named by its attachment id (the filename its name). Answers {@link Replied}, or a {@link Refusal} (409).
+ * The user's drafts, sent: not over the WebSocket but as one `multipart/form-data` POST (`http-api.ts`'s `reply`), so
+ * their files stream to disk whatever their size. Its `reply` field is this, as JSON, first; each file follows as a part
+ * named by its attachment id (the filename its name). Answers {@link Replied}, or a `Refusal` (409).
  */
 export const Reply = Schema.Struct({ drafts: Schema.Array(Draft), delivery: Delivery });
 export interface Reply extends Identity<typeof Reply.Type> {}
@@ -145,33 +147,9 @@ export const DeskApi = RpcGroup.make(
 	/** A session in this OpenCode moved to another directory: its desk's folder changes. */
 	Rpc.make("moved", { payload: { session: SessionID } }),
 
-	// The desk.
-	/** An agent asks, on its session's desk. */
-	Rpc.make("ask", {
-		payload: { by: Agent, question: Question },
-		success: Schema.Struct({ id: EntryId, parent: Schema.NullOr(EntryId), url: Schema.URLFromString }),
-		error: Refusal,
-	}),
-	/** An agent answers the user's question; the user answers with their drafts ({@link Reply}). */
-	Rpc.make("answer", { payload: { by: Agent, id: EntryId, body: Schema.String }, error: Refusal }),
-	/** The asker marks their question done. */
-	Rpc.make("resolve", { payload: { by: Caller, id: EntryId }, error: Refusal }),
-	Rpc.make("adopt", { payload: { id: EntryId, parent: EntryId }, error: Refusal }),
-	Rpc.make("prioritize", { payload: { id: EntryId, priority: Priority, subtree: Schema.Boolean }, error: Refusal }),
-	/** An agent's session takes over `from`'s desk: every entry of `from` becomes its. Returns how many. */
-	Rpc.make("claim", { payload: { by: Agent, from: SessionID }, success: Schema.Int, error: Refusal }),
-	/** `session`'s desk as text, or one entry in full. */
-	Rpc.make("list", {
-		payload: { session: SessionID, id: Schema.optional(EntryId) },
-		success: Schema.String,
-		error: Refusal,
-	}),
-	/** The page of `session`'s desk. */
-	Rpc.make("page", { payload: { session: SessionID }, success: Schema.Struct({ url: Schema.URLFromString }) }),
+	// The page's and the badge's live stream of the desk.
 	/** `session`'s desk now, then after every change; without one, only the list of desks. */
 	Rpc.make("view", { payload: { session: Schema.optional(Schema.String) }, success: View, stream: true }),
-	/** The user gives up on delivering an entry's undelivered text (with the rest of its message); the text stays. */
-	Rpc.make("discard", { payload: { entry: EntryId }, error: Refusal }),
 );
 
 export type { Delivery, Priority };

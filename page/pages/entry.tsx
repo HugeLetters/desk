@@ -175,7 +175,7 @@ export function EntryView() {
 												)
 													return;
 												void toast.attempt(() =>
-													Rpc.call((client) => client.discard({ entry: id })).then(
+													Rpc.call((client) => client.discard({ payload: { entry: id } })).then(
 														() => `#${shortId(id)}: delivery discarded`,
 													),
 												);
@@ -281,7 +281,7 @@ export function EntryView() {
 														const id = entry().id;
 														void toast
 															.attempt(() =>
-																Rpc.call((client) => client.resolve({ by: { _tag: "User" }, id })).then(
+																Rpc.call((client) => client.resolve({ payload: { by: { _tag: "User" }, id } })).then(
 																	() => `#${shortId(id)} marked done`,
 																),
 															)

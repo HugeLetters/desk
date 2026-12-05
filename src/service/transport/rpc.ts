@@ -1,5 +1,5 @@
 /**
- * The desk's API (`api.ts`) served over a WebSocket at `/rpc`, on the page's server (`http.ts`): the page and the
+ * The desk's live API (`api.ts`) served over a WebSocket at `/rpc`, on the page's server (`http.ts`): the page and the
  * plugin instances connect there alike, one connection each. What each request does is `Api`'s; here is what's about
  * the connection: the version check on `hello`, and the bridge into a plugin's OpenCode.
  *
@@ -176,16 +176,7 @@ const handlers = (outdated: Effect.Effect<boolean, never, FileSystem.FileSystem>
 					yield* FiberSet.run(background, nameDesks(sessions, undefined));
 				}),
 				moved: ({ session }) => opencode.move(session),
-				ask: api.ask,
-				answer: api.answer,
-				resolve: api.resolve,
-				adopt: api.adopt,
-				prioritize: api.prioritize,
-				claim: api.claim,
-				list: api.list,
-				page: api.page,
 				view: ({ session }) => Stream.unwrap(Effect.as(clients.hold, api.view(session))),
-				discard: api.discard,
 			});
 		}),
 	);

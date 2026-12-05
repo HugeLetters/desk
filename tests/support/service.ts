@@ -1,7 +1,7 @@
 /**
  * A desk service in this process, on a temporary store, a free port and fake OpenCode servers. Plugin instances
- * reach it the way the plugin does (`plugin/connection.ts`); pages through the typed RPC client, as the page does.
- * Both over the WebSocket at `/rpc`.
+ * reach it the way the plugin does (`plugin/connection.ts`); pages through the typed clients, as the page does: the
+ * HTTP API's (`/api`, `api`) and the live RPC's (the WebSocket at `/rpc`, `rpc`).
  */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,14 +12,20 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import type * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpApiClient from "effect/http-api/HttpApiClient";
+import type * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import { DeskApi, type Draft, Replied, Reply } from "../../src/api/api";
-import { link, replyPath, rpcPath, tokenCookie } from "../../src/api/routes";
+import { DeskApi, type Draft, Reply } from "../../src/api/api";
+import { type DeskGroup, DeskHttpApi } from "../../src/api/http-api";
+import { link, rpcPath, tokenCookie } from "../../src/api/routes";
 import { Refusal } from "../../src/model/errors";
 import { Port } from "../../src/model/paths";
 import { refusal } from "../../src/model/wording";
@@ -37,8 +43,30 @@ import { D } from "./ids";
 
 export interface Service extends Identity<Awaited<ReturnType<typeof startService>>> {}
 
-type Request = Exclude<keyof Connection.Client, "hello" | "attach" | "reply">;
-type Answer<Tag extends Request> = Effect.Success<ReturnType<Connection.Client[Tag]>>;
+/** What a plugin sends over the live connection after `hello`, and what it asks of the HTTP API. */
+type Live = "modes" | "moved";
+type Request = Live | Exclude<keyof Connection.Api, "reply">;
+type Method<Tag extends Request> = Tag extends Live ? Connection.Client[Tag] : Connection.Api[Exclude<Tag, Live>];
+type Answer<Tag extends Request> = Tag extends Live
+	? Effect.Success<ReturnType<Connection.Client[Tag]>>
+	: HttpApiEndpoint.Success<(typeof DeskGroup)["endpoints"][Exclude<Tag, Live>]>["Type"];
+/** A request's input, flat: its payload, or its query. An agent as `by` needn't say so: it's what the tests mostly are. */
+type Input<Tag extends Request> = Parameters<Method<Tag>>[0] extends infer P
+	? P extends { readonly payload: infer Payload }
+		? Payload extends { readonly by: infer By }
+			? Omit<Payload, "by"> & { readonly by: By | Omit<Extract<By, { _tag: "Agent" }>, "_tag"> }
+			: Payload
+		: P extends { readonly query: infer Query }
+			? Query
+			: P
+	: never;
+/** `input`, with an agent's `by` tagged as one. */
+const tagged = (input: unknown) =>
+	typeof input === "object" && input !== null && "by" in input && typeof input.by === "object"
+		? { ...input, by: { _tag: "Agent", ...input.by } }
+		: input;
+/** The requests the HTTP API takes as a query. */
+const queried: ReadonlySet<string> = new Set(["list", "page"]);
 const isRefusal = Schema.is(Refusal);
 
 export async function startService(
@@ -108,14 +136,21 @@ export async function startService(
 				),
 			);
 			const connection = {
-				/** A request to the service, as the plugin makes it; a refusal rejects with its wording. */
-				request: <Tag extends Request>(
-					method: Tag,
-					input: Parameters<Connection.Client[Tag]>[0],
-				): Promise<Answer<Tag>> =>
+				/**
+				 * A request to the service, as the plugin makes it (`modes` and `moved` on its live connection, the rest
+				 * over HTTP); a refusal rejects with its wording.
+				 */
+				request: <Tag extends Request>(method: Tag, input: Input<Tag>): Promise<Answer<Tag>> =>
 					Effect.runPromise(
-						Effect.flatMap(live.client, (client) =>
-							(client[method] as (input: unknown) => Effect.Effect<Answer<Tag>, unknown>)(input),
+						(method === "modes" || method === "moved"
+							? Effect.flatMap(live.client, (client) =>
+									(client[method as Live] as (input: unknown) => Effect.Effect<Answer<Tag>, unknown>)(input),
+								)
+							: Effect.flatMap(live.api, (api) =>
+									(api[method as Exclude<Tag, Live>] as (input: unknown) => Effect.Effect<Answer<Tag>, unknown>)(
+										queried.has(method) ? { query: input } : { payload: tagged(input) },
+									),
+								)
 						).pipe(Effect.mapError((error) => (isRefusal(error) ? new Error(refusal(error)) : error))),
 					),
 				url: () => Effect.runPromise(live.url),
@@ -133,8 +168,10 @@ export async function startService(
 		/** `path` on the page, as the page's browser gets it: with its cookie. */
 		fetch: (path = "", init: RequestInit = {}) =>
 			fetch(`${url}${path}`, { ...init, headers: { ...cookie, ...(init.headers as Record<string, string>) } }),
-		/** The API, as the page calls it: with its cookie. */
+		/** The live API, as the page calls it: with its cookie. */
 		rpc: <A, E>(f: (desk: Effect.Success<typeof client>) => Effect.Effect<A, E>) => rpc(url, f, cookie),
+		/** The HTTP API, as the page calls it: with its cookie. */
+		api: <A, E>(f: (desk: Effect.Success<typeof httpApi>) => Effect.Effect<A, E>) => api(url, f, cookie),
 		/** Sends the user's drafts and their files, as the page does: one multipart POST. */
 		reply: (drafts: ReadonlyArray<Draft>, delivery: "queue" | "steer" = "queue", files: ReadonlyArray<Sent> = []) =>
 			reply(url, { drafts, delivery }, files, cookie),
@@ -152,6 +189,7 @@ export async function startService(
 }
 
 const client = RpcClient.make(DeskApi);
+const httpApi = HttpApiClient.make(DeskHttpApi);
 
 /** A file sent with a reply: the id its draft references it by (`attachment:<id>`). */
 export interface Sent {
@@ -161,8 +199,8 @@ export interface Sent {
 }
 
 /**
- * Sends drafts to the service at `url` as the page does (`api.ts`'s `Reply`); resolves to how many went, or rejects
- * with the desk's refusal.
+ * Sends drafts to the service at `url` as the page does (`api.ts`'s `Reply`): the HTTP API's multipart `reply`.
+ * Resolves to how many went, or rejects with the desk's refusal.
  */
 export const reply = async (
 	url: string,
@@ -173,17 +211,33 @@ export const reply = async (
 	const form = new FormData();
 	form.append("reply", JSON.stringify(Schema.encodeSync(Reply)(payload)));
 	for (const file of files) form.append(file.id, file.data, file.name);
-	const response = await fetch(link(new URL(url), replyPath), { method: "POST", body: form, headers });
-	if (response.status === 409) throw Schema.decodeUnknownSync(Refusal)(await response.json());
-	if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
-	return Schema.decodeUnknownSync(Replied)(await response.json()).count;
+	return (await api(url, (desk) => desk.reply({ payload: form }), headers)).count;
 };
 
-/** The desk's API of the service whose page is at `url` (`http://127.0.0.1:<port>/`): its WebSocket, `/rpc`. */
+/**
+ * Calls the HTTP API of the service at `url` (`http://127.0.0.1:<port>/`), as the page does; `headers` are the way in
+ * (a cookie, or a bearer header as a plugin sends).
+ */
+export const api = <A, E>(
+	url: string,
+	f: (desk: Effect.Success<typeof httpApi>) => Effect.Effect<A, E>,
+	headers?: Record<string, string>,
+) =>
+	Effect.runPromise(
+		Effect.flatMap(
+			HttpApiClient.make(DeskHttpApi, {
+				baseUrl: url,
+				transformClient: headers ? HttpClient.mapRequest(HttpClientRequest.setHeaders(headers)) : undefined,
+			}),
+			f,
+		).pipe(Effect.provide(FetchHttpClient.layer)),
+	);
+
+/** The live API of the service whose page is at `url` (`http://127.0.0.1:<port>/`): its WebSocket, `/rpc`. */
 export const wsUrl = (url: string) => link(new URL(url), rpcPath).href.replace(/^http/, "ws");
 
 /**
- * Calls the API of the service at `url` (`http://127.0.0.1:<port>/`) over a WebSocket of its own, as the page does;
+ * Calls the live API of the service at `url` (`http://127.0.0.1:<port>/`) over a WebSocket of its own, as the page does;
  * `headers` go with the upgrade (the way in: a cookie or a bearer header; an `origin`, say, as a browser sends it).
  */
 export const rpc = <A, E>(

@@ -26,7 +26,6 @@ import { Outdated, type View } from "../src/api/api";
 import { build, protocol } from "../src/api/protocol";
 import { tokenCookie } from "../src/api/routes";
 import { type EntryId, parse } from "../src/model/entry";
-import { Refusal } from "../src/model/errors";
 import { type AbsolutePath, Port } from "../src/model/paths";
 import * as App from "../src/service/app";
 import { changedOnDisk, outdatedBy } from "../src/service/transport/rpc";
@@ -36,7 +35,7 @@ import * as Token from "../src/shared/token";
 import { D, E, S } from "./support/ids";
 import { expectBuiltPage } from "./support/page";
 import { present } from "./support/present";
-import { eventually, rpc, type Service, startService, wsUrl } from "./support/service";
+import { api, eventually, rpc, type Service, startService, wsUrl } from "./support/service";
 import { testToken } from "./support/setup";
 
 let service: Service;
@@ -117,7 +116,7 @@ describe("entries", () => {
 		// An id that isn't one doesn't even leave (the contract is checked on both sides); a well-formed one the desk doesn't have is refused by the desk.
 		await expect(
 			plugin.request("ask", { by: asker, question: question("Orphan", { parent: E("missing") }) }),
-		).rejects.toThrow("Schema validation failed");
+		).rejects.toThrow("Expected a UUID");
 		const missing = E(crypto.randomUUID());
 		await expect(
 			plugin.request("ask", { by: asker, question: question("Orphan", { parent: missing }) }),
@@ -127,7 +126,7 @@ describe("entries", () => {
 		expect(await entryFiles()).toEqual([]);
 	});
 
-	test("the caller is named in each request, whichever connection it comes on: an agent can't answer its own question, nor resolve the user's", async () => {
+	test("the caller is named in each request, whichever client it comes from: an agent can't answer its own question, nor resolve the user's", async () => {
 		const server = service.fake.server("http://opencode-1");
 		server.session({ id: S("ses_a") });
 		const plugin = service.plugin(server);
@@ -145,9 +144,9 @@ describe("entries", () => {
 			"was asked by the user; an agent marks done only its own questions",
 		);
 		await plugin.request("answer", { by: agent("ses_a"), id: theirs.id, body: "Mine." });
-		await service.rpc((client) => client.resolve({ by: user, id: theirs.id }));
-		// Who's calling is what the request says, not the connection: here, the agent, on a connection like the page's.
-		await service.rpc((client) => client.resolve({ by: agent("ses_a"), id: asked.id }));
+		await service.api((api) => api.resolve({ payload: { by: user, id: theirs.id } }));
+		// Who's calling is what the request says, not the connection: here, the agent, through a client like the page's.
+		await service.api((api) => api.resolve({ payload: { by: agent("ses_a"), id: asked.id } }));
 		expect(await entryFiles()).toEqual([]);
 	});
 });
@@ -266,9 +265,9 @@ describe("delivery", () => {
 		await expect(plugin.request("resolve", { by: agent("ses_gone"), id: asked.id })).rejects.toThrow(
 			"hasn't reached the session yet",
 		);
-		await service.rpc((client) => client.discard({ entry: asked.id }));
+		await service.api((api) => api.discard({ payload: { entry: asked.id } }));
 		expect(await read(asked.id)).toMatchObject({ status: "answered", answer: "Too late", pending: null });
-		await expect(service.rpc((client) => client.discard({ entry: asked.id }))).rejects.toMatchObject({
+		await expect(service.api((api) => api.discard({ payload: { entry: asked.id } }))).rejects.toMatchObject({
 			_tag: "NothingUndelivered",
 			id: asked.id,
 		});
@@ -402,7 +401,7 @@ describe("delivery", () => {
 		);
 		await plugin.request("answer", { by: agent("ses_a"), id: followUp.id, body: "Here." });
 		await eventually(async () => (await read(followUp.id))?.pending === null);
-		await service.rpc((client) => client.resolve({ by: user, id: followUp.id }));
+		await service.api((api) => api.resolve({ payload: { by: user, id: followUp.id } }));
 		expect(await entryFiles()).toEqual([`${asked.id}.md`]);
 	});
 
@@ -416,7 +415,7 @@ describe("delivery", () => {
 		const open = await plugin.request("ask", { by: asker, question: question("Open", { parent: answered.id }) });
 		await service.reply([{ entry: answered.id, text: "Yes." }]);
 		await eventually(async () => (await read(answered.id))?.pending === null);
-		await expect(service.rpc((client) => client.resolve({ by: user, id: root.id }))).rejects.toMatchObject({
+		await expect(service.api((api) => api.resolve({ payload: { by: user, id: root.id } }))).rejects.toMatchObject({
 			_tag: "OpenBelow",
 			below: [open.id],
 		});
@@ -425,7 +424,7 @@ describe("delivery", () => {
 		await service.reply([{ entry: open.id, text: "Also yes." }]);
 		await eventually(async () => (await read(open.id))?.pending === null);
 		await expect(plugin.request("resolve", { by: agent("ses_a"), id: root.id })).rejects.toThrow("open below it");
-		await service.rpc((client) => client.resolve({ by: user, id: root.id }));
+		await service.api((api) => api.resolve({ payload: { by: user, id: root.id } }));
 		// All resolved, and the desk has nothing unresolved left, so nothing waits to be told: the whole thread leaves.
 		expect(await entryFiles()).toEqual([]);
 	});
@@ -438,8 +437,8 @@ describe("delivery", () => {
 		const q1 = await plugin.request("ask", { by: asker, question: question("One") });
 		const q2 = await plugin.request("ask", { by: asker, question: question("Two") });
 		const q3 = await plugin.request("ask", { by: asker, question: question("Three") });
-		await service.rpc((client) => client.resolve({ by: user, id: q2.id }));
-		await service.rpc((client) => client.resolve({ by: user, id: q3.id }));
+		await service.api((api) => api.resolve({ payload: { by: user, id: q2.id } }));
+		await service.api((api) => api.resolve({ payload: { by: user, id: q3.id } }));
 		await Bun.sleep(200);
 		expect(server.calls).toHaveLength(0);
 		expect(await read(q2.id)).toMatchObject({ status: "resolved", untold: true, pending: null });
@@ -466,7 +465,7 @@ describe("delivery", () => {
 		const asker = { session: S("ses_a"), directory: D("/w") };
 		const done = await plugin.request("ask", { by: asker, question: question("Done?") });
 		await plugin.request("ask", { by: asker, question: question("Open") });
-		await service.rpc((client) => client.resolve({ by: user, id: done.id }));
+		await service.api((api) => api.resolve({ payload: { by: user, id: done.id } }));
 
 		await service.reply([{ entry: done.id, text: "No wait, actually…" }]);
 		const below = present((await view("ses_a")).entries.find((entry) => entry.parent === done.id));
@@ -481,7 +480,7 @@ describe("delivery", () => {
 		const asker = { session: S("ses_a"), directory: D("/w") };
 		const quiet = await plugin.request("ask", { by: asker, question: question("Quiet") });
 		await plugin.request("ask", { by: asker, question: question("Open") });
-		await service.rpc((client) => client.resolve({ by: user, id: quiet.id }));
+		await service.api((api) => api.resolve({ payload: { by: user, id: quiet.id } }));
 		await service.close(false);
 		service = await startService({ store: service.store });
 		expect(await read(quiet.id)).toMatchObject({ status: "resolved", untold: true });
@@ -495,9 +494,9 @@ describe("delivery", () => {
 		const first = await plugin.request("ask", { by: asker, question: question("First") });
 		const second = await plugin.request("ask", { by: asker, question: question("Second") });
 		const other = await plugin.request("ask", { by: { ...asker, session: S("ses_b") }, question: question("Other") });
-		await service.rpc((client) => client.resolve({ by: user, id: first.id }));
+		await service.api((api) => api.resolve({ payload: { by: user, id: first.id } }));
 		expect(await read(first.id)).toMatchObject({ untold: true });
-		await service.rpc((client) => client.resolve({ by: user, id: second.id }));
+		await service.api((api) => api.resolve({ payload: { by: user, id: second.id } }));
 		expect(await entryFiles()).toEqual([`${other.id}.md`]);
 		await Bun.sleep(200);
 		expect(server.calls).toHaveLength(0);
@@ -508,7 +507,7 @@ describe("delivery", () => {
 		const asker = { session: S("ses_a"), directory: D("/w") };
 		const told = await plugin.request("ask", { by: asker, question: question("Told") });
 		const mine = await plugin.request("ask", { by: asker, question: question("Mine") });
-		await service.rpc((client) => client.resolve({ by: user, id: told.id }));
+		await service.api((api) => api.resolve({ payload: { by: user, id: told.id } }));
 		await plugin.request("resolve", { by: agent("ses_a"), id: mine.id });
 		expect(await entryFiles()).toEqual([]);
 	});
@@ -523,7 +522,12 @@ describe("delivery", () => {
 		).rejects.toMatchObject({ _tag: "NoSuchEntry", id: gone });
 		expect(await readdir(join(service.store, "attachments")).catch(() => [])).toEqual([]);
 		// Not a reply at all: refused before anything is stored.
-		expect((await service.fetch("reply", { method: "POST", body: new FormData() })).status).toBe(400);
+		expect((await service.fetch("api/reply", { method: "POST", body: new FormData() })).status).toBe(400);
+		const form = new FormData();
+		form.append("reply", "not json");
+		form.append(local, new Blob(["AAAA"]), "a.png");
+		expect((await service.fetch("api/reply", { method: "POST", body: form })).status).toBe(400);
+		expect(await readdir(join(service.store, "attachments")).catch(() => [])).toEqual([]);
 	});
 
 	test("attachments: stored under the store, linked as /attachments/…, passed to the session, served to the page", async () => {
@@ -791,9 +795,11 @@ describe("the page server", () => {
 
 	test("refuses foreign hosts, cross-site writes and another site's page calling the API", async () => {
 		expect((await service.fetch("", { headers: { host: "evil.example" } })).status).toBe(421);
-		expect(
-			(await service.fetch(`rpc`, { method: "POST", headers: { origin: "https://evil.example" }, body: "{}" })).status,
-		).toBe(403);
+		for (const path of ["rpc", "api/resolve", "api/reply"]) {
+			expect(
+				(await service.fetch(path, { method: "POST", headers: { origin: "https://evil.example" }, body: "{}" })).status,
+			).toBe(403);
+		}
 		// A browser sends its page's Origin with a WebSocket upgrade: another site's is refused, the page's own is not, and
 		// a client that isn't a browser (the plugin) sends none.
 		const views = (headers?: Record<string, string>) =>
@@ -812,7 +818,15 @@ describe("the token", () => {
 		const asked = await service
 			.plugin()
 			.request("ask", { by: { session: S("ses_a"), directory: D(service.store) }, question: question("Files?") });
-		for (const path of ["", "sessions/ses_a", "rpc", `files/${asked.id}/a.txt`, "attachments/x.png", "assets/x.js"]) {
+		for (const path of [
+			"",
+			"sessions/ses_a",
+			"rpc",
+			"api/list?session=ses_a",
+			`files/${asked.id}/a.txt`,
+			"attachments/x.png",
+			"assets/x.js",
+		]) {
 			const response = await fetch(`${service.url}${path}`);
 			expect([path, response.status]).toEqual([path, 401]);
 		}
@@ -833,6 +847,14 @@ describe("the token", () => {
 		await expect(
 			views({ cookie: `${tokenCookie(service.port + 1)}=${Redacted.value(service.token)}` }),
 		).rejects.toThrow();
+		// The HTTP API, with no token, a wrong cookie or a wrong bearer: refused; its cookie or bearer: let in.
+		const listed = (headers?: Record<string, string>) =>
+			api(service.url, (desk) => desk.list({ query: { session: S("ses_a") } }), headers);
+		await expect(listed()).rejects.toThrow();
+		await expect(listed({ cookie: `${tokenCookie(service.port)}=wrong` })).rejects.toThrow();
+		await expect(listed({ authorization: "Bearer wrong" })).rejects.toThrow();
+		expect(await listed(service.cookie)).toContain(`${asked.id}`);
+		expect(await listed(service.authorization)).toContain(`${asked.id}`);
 		// A wrong one anywhere is refused, as no token is.
 		expect((await fetch(service.url, { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
 		expect(
@@ -1030,12 +1052,23 @@ describe("the service's life", () => {
 	});
 
 	test("requests are checked against the protocol: a malformed one is refused, and writes nothing", async () => {
-		await expect(
-			loose(service, (client) => client.ask({ by: { session: S("ses_a") }, question: { title: "No body" } })),
-		).rejects.toThrow();
-		await expect(
-			loose(service, (client) => client.prioritize({ id: E("x"), priority: "urgent", subtree: false })),
-		).rejects.toThrow();
+		const post = (path: string, body: unknown) =>
+			service.fetch(path, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(body),
+			});
+		const malformed = [
+			// The question has no body.
+			await post("api/ask", {
+				by: { _tag: "Agent", session: "ses_a", directory: "/w" },
+				question: { title: "No body" },
+			}),
+			await post("api/prioritize", { id: "x", priority: "urgent", subtree: false }),
+			// Not JSON at all.
+			await service.fetch("api/ask", { method: "POST", headers: { "content-type": "application/json" }, body: "{" }),
+		];
+		expect(malformed.map((response) => response.status)).toEqual([400, 400, 400]);
 		expect(await entryFiles()).toEqual([]);
 	});
 
@@ -1083,13 +1116,11 @@ describe("the service's life", () => {
 });
 
 /**
- * The plugin's contract with every payload let through unchecked, for what the plugin itself never sends: the service
- * checks it all the same.
+ * The plugin's live contract with `hello`'s payload let through unchecked, for what the plugin itself never sends: the
+ * service checks it all the same.
  */
 const Loose = RpcGroup.make(
 	Rpc.make("hello", { payload: Schema.Unknown, success: Schema.Struct({ url: Schema.String }), error: Outdated }),
-	Rpc.make("ask", { payload: Schema.Unknown, success: Schema.Unknown, error: Refusal }),
-	Rpc.make("prioritize", { payload: Schema.Unknown, error: Refusal }),
 );
 const loose = <A, E>(
 	service: Service,

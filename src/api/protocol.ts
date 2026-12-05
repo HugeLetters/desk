@@ -9,11 +9,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 /**
- * The contract's code: the API, what it imports from the desk, and the dependencies' versions (`bun.lock`, for the
+ * The contract's code: the APIs (live and HTTP), what they import from the desk, and the dependencies' versions (`bun.lock`, for the
  * OpenCode schemas). Only these: a change to either side's own code doesn't make the other side outdated, so the
  * service can be restarted on its own, and the plugin reloaded on its own.
  */
-const contract = ["src/api/api.ts", "src/model/entry.ts", "src/model/errors.ts", "bun.lock"].map(
+const contract = ["src/api/api.ts", "src/api/http-api.ts", "src/model/entry.ts", "src/model/errors.ts", "bun.lock"].map(
 	(file) => new URL(`../../${file}`, import.meta.url).pathname,
 );
 

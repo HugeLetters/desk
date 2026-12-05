@@ -1,6 +1,6 @@
 /**
  * The desk service, assembled: the store (`Storage`, on disk) and the desk on it, the projects, delivery, and the one
- * server: the page and the API (`/rpc`). OpenCode is reached only through the plugin instances connected there; tests
+ * server: the page and the API (`/api`, `/rpc`). OpenCode is reached only through the plugin instances connected there; tests
  * connect fake ones.
  */
 import type * as Duration from "effect/Duration";

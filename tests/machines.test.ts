@@ -128,6 +128,7 @@ test("states with the same key share one run, started in the first of them; anot
 // The plugin's connection.
 
 const client = {} as Connection.Client;
+const api = {} as Connection.Api;
 const connectionEvents = events(
 	["On", "Off", "Hello", "Dropped", "Outdated", "Taken", "Unauthorized", "Retry"],
 	(tag, n): Connection.Event => {
@@ -138,6 +139,7 @@ const connectionEvents = events(
 			case "Hello":
 				return Connection.Event.Hello({
 					client,
+					api,
 					url: new URL(`http://127.0.0.1:47400/${n}`),
 					token: Redacted.make("token"),
 				});

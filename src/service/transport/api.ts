@@ -1,31 +1,48 @@
 /**
- * What the service does for its clients' requests (`api.ts`), the page's and the plugins' alike, in terms of the desk
- * and the sessions its desks belong to. The RPC server (`rpc.ts`) only carries these, and the bridge into OpenCode.
+ * What the service does for its clients' requests (`api.ts`, `http-api.ts`), the page's and the plugins' alike, in
+ * terms of the desk and the sessions its desks belong to. The HTTP API (`http.ts`) and the RPC server (`rpc.ts`) only
+ * carry these; the RPC server adds the bridge into OpenCode.
  */
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HttpServer from "effect/http/HttpServer";
+import type * as Multipart from "effect/http/Multipart";
+import type * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
+import * as HttpApiError from "effect/http-api/HttpApiError";
 import * as Layer from "effect/Layer";
-import type * as Rpc from "effect/rpc/Rpc";
-import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { type DeskApi, party, View } from "../../api/api";
+import { party, type Replied, Reply, View } from "../../api/api";
+import type { DeskGroup } from "../../api/http-api";
 import { deskPath, entryPath, link, serviceUrl } from "../../api/routes";
 import { type Entry, SessionID, waitingFor } from "../../model/entry";
-import { DeskInUse } from "../../model/errors";
+import { DeskInUse, type Refusal } from "../../model/errors";
+import type { RelativePath } from "../../model/paths";
 import { Failures } from "../delivery/delivery";
 import { Desk } from "../desk";
 import { OpenCode } from "../opencode/opencode";
 import { Sessions } from "../opencode/sessions";
+import { Storage } from "../storage/storage";
 
 const sameView = Schema.toEquivalence(View);
 
-/** The request `Tag`, as `DeskApi` defines it. */
-type Handler<Tag extends string, R = Rpc.ExtractTag<RpcGroup.Rpcs<typeof DeskApi>, Tag>> = (
-	payload: Rpc.Payload<R>,
-) => Effect.Effect<Rpc.Success<R>, Rpc.Error<R>>;
+type Endpoints = (typeof DeskGroup)["endpoints"];
+
+/** What an endpoint takes: its payload, or its query. */
+type Input<E> = [HttpApiEndpoint.Payload<E>] extends [never]
+	? HttpApiEndpoint.Query<E>["Type"]
+	: HttpApiEndpoint.Payload<E>["Type"];
+
+/** The request `Tag`, as `DeskGroup` defines it: its input, flat, and what it answers or refuses. */
+type Handler<Tag extends Exclude<keyof Endpoints, "reply">, E = Endpoints[Tag]> = (
+	input: Input<E>,
+) => Effect.Effect<
+	HttpApiEndpoint.Success<E>["Type"],
+	Exclude<HttpApiEndpoint.Error<E>["Type"], HttpApiError.BadRequest>
+>;
+
+const decodeReply = Schema.decodeUnknownEffect(Schema.fromJsonString(Reply));
 
 export class Api extends Context.Service<
 	Api,
@@ -42,6 +59,15 @@ export class Api extends Context.Service<
 		readonly claim: Handler<"claim">;
 		readonly view: (session: string | undefined) => Stream.Stream<View>;
 		readonly discard: Handler<"discard">;
+		/**
+		 * The user's drafts and their files, as the multipart parts of one request (`http-api.ts`'s `Reply`): the
+		 * `reply` field, and a file named by each attachment's id. Each file is streamed to disk as it comes, never
+		 * whole in memory, so no size limit but the disk's; then the desk takes the drafts. A request that's malformed,
+		 * cut off or refused leaves no files behind. The pages see the change on their views.
+		 */
+		readonly reply: (
+			parts: Stream.Stream<Multipart.Part, Multipart.MultipartError>,
+		) => Effect.Effect<typeof Replied.Type, Refusal | HttpApiError.BadRequest>;
 	}
 >()("desk/Api") {
 	/** Needs the page's `HttpServer`, for its URL (`http://127.0.0.1:<port>/`). */
@@ -58,6 +84,7 @@ export class Api extends Context.Service<
 				const sessions = yield* Sessions;
 				const opencode = yield* OpenCode;
 				const failures = yield* Failures;
+				const storage = yield* Storage;
 
 				/** `session`'s desk: `session` is a top-level session's id (the page's URL). */
 				const view = Effect.fn("view")(function* (session: string | undefined, entries: ReadonlyArray<Entry>) {
@@ -138,6 +165,31 @@ export class Api extends Context.Service<
 							Stream.changesWith(sameView),
 						),
 					discard: ({ entry }) => desk.discard(entry),
+					reply: Effect.fnUntraced(function* (parts) {
+						const uploads = new Map<string, RelativePath>();
+						let reply: Reply | undefined;
+						const read = yield* Stream.runForEach(parts, (part): Effect.Effect<void, unknown> => {
+							if (part._tag === "Field" && part.key === "reply")
+								return Effect.map(decodeReply(part.value), (decoded) => {
+									reply = decoded;
+								});
+							if (part._tag === "File")
+								return Effect.map(storage.upload(part.name, part.content), (file) => {
+									uploads.set(part.key, file);
+								});
+							return Effect.void;
+						}).pipe(
+							Effect.onInterrupt(() => storage.discard(uploads.values())),
+							Effect.exit,
+						);
+						if (read._tag === "Failure" || reply === undefined) {
+							yield* storage.discard(uploads.values());
+							return yield* HttpApiError.BadRequest.singleton;
+						}
+
+						// `reply` discards the uploads no entry links, refused or not.
+						return { count: yield* desk.reply(reply.drafts, reply.delivery, uploads) };
+					}),
 				});
 			}),
 		);

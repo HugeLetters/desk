@@ -73,7 +73,7 @@ export default Plugin.define<Scope.Scope>({
 			yield* ctx.event.subscribe({ types: ["session.moved"] }).pipe(
 				Stream.runForEach((event) =>
 					calls
-						.service((client) => client.moved({ session: event.data.sessionID }))
+						.live((client) => client.moved({ session: event.data.sessionID }))
 						.pipe(Effect.ignore, Effect.andThen(sync)),
 				),
 				Effect.forkScoped,

@@ -1,7 +1,7 @@
 /**
  * The service's one server, on 127.0.0.1 at the configured port, one for every desk (`/sessions/<id>` picks one): the
- * built page (`page/dist/`), the desk's API for the page and the plugins alike (`/rpc`, a WebSocket: `rpc.ts`), the
- * user's attachments (`/attachments/`), and files relative to an entry's directory for its Markdown media
+ * built page (`page/dist/`), the desk's API for the page and the plugins alike (requests under `/api`: `http-api.ts`;
+ * the live part at `/rpc`, a WebSocket: `rpc.ts`), the user's attachments (`/attachments/`), and files relative to an entry's directory for its Markdown media
  * (`/files/<entry id>/<path>`).
  *
  * One guard covers every request: the Host must be a loopback name (a DNS-rebound name gets nothing), writes and
@@ -19,6 +19,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpStaticServer from "effect/http/HttpStaticServer";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -26,14 +27,13 @@ import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
-import { Reply } from "../../api/api";
-import { challenge, host, replyPath, tokenCookie, tokenParam } from "../../api/routes";
-import { Refusal } from "../../model/errors";
+import { DeskHttpApi } from "../../api/http-api";
+import { challenge, host, tokenCookie, tokenParam } from "../../api/routes";
 import { type Port, RelativePath } from "../../model/paths";
 import { Token } from "../../shared/token";
 import { Desk } from "../desk";
 import { type Content, Storage } from "../storage/storage";
+import { Api } from "./api";
 import * as Rpc from "./rpc";
 
 /** A Host header that names the service on a loopback name: {@link host} or `localhost`, and a port. */
@@ -166,49 +166,21 @@ const Attachments = HttpRouter.add(
 	}),
 );
 
-const decodeReply = Schema.decodeUnknownEffect(Schema.fromJsonString(Reply));
-const encodeRefusal = Schema.encodeSync(Refusal);
-
-/**
- * \`POST /reply\`: the user's drafts and their files, one multipart request (\`api.ts\`'s \`Reply\`). Each file is
- * streamed to disk as it comes, never whole in memory, so no size limit but the disk's; then the desk takes the drafts.
- * A request that's malformed, cut off or refused leaves no files behind. The pages see the change on their views.
- */
-const ReplyRoute = HttpRouter.add(
-	"POST",
-	replyPath,
+/** The HTTP API (`http-api.ts`): each request is `Api`'s. */
+const Handlers = HttpApiBuilder.group(DeskHttpApi, "desk", (handlers) =>
 	Effect.gen(function* () {
-		const request = yield* HttpServerRequest.HttpServerRequest;
-		const storage = yield* Storage;
-		const desk = yield* Desk;
-		const uploads = new Map<string, RelativePath>();
-		let reply: Reply | undefined;
-		const read = yield* Stream.runForEach(request.multipartStream, (part): Effect.Effect<void, unknown> => {
-			if (part._tag === "Field" && part.key === "reply")
-				return Effect.map(decodeReply(part.value), (decoded) => {
-					reply = decoded;
-				});
-			if (part._tag === "File")
-				return Effect.map(storage.upload(part.name, part.content), (file) => {
-					uploads.set(part.key, file);
-				});
-			return Effect.void;
-		}).pipe(
-			Effect.onInterrupt(() => storage.discard(uploads.values())),
-			Effect.exit,
-		);
-		if (read._tag === "Failure" || reply === undefined) {
-			yield* storage.discard(uploads.values());
-			return HttpServerResponse.text('not a reply: a multipart form with a "reply" field', { status: 400 });
-		}
-
-		// \`reply\` discards the uploads no entry links, refused or not.
-		return yield* desk.reply(reply.drafts, reply.delivery, uploads).pipe(
-			Effect.matchEffect({
-				onFailure: (refusal) => HttpServerResponse.json(encodeRefusal(refusal), { status: 409 }),
-				onSuccess: (count) => HttpServerResponse.json({ count }),
-			}),
-		);
+		const api = yield* Api;
+		return handlers
+			.handle("ask", ({ payload }) => api.ask(payload))
+			.handle("answer", ({ payload }) => api.answer(payload))
+			.handle("resolve", ({ payload }) => api.resolve(payload))
+			.handle("adopt", ({ payload }) => api.adopt(payload))
+			.handle("prioritize", ({ payload }) => api.prioritize(payload))
+			.handle("claim", ({ payload }) => api.claim(payload))
+			.handle("list", ({ query }) => api.list(query))
+			.handle("page", ({ query }) => api.page(query))
+			.handle("discard", ({ payload }) => api.discard(payload))
+			.handle("reply", ({ payload }) => api.reply(payload));
 	}),
 );
 
@@ -227,7 +199,7 @@ export const layer = (outdated?: Effect.Effect<boolean, never, FileSystem.FileSy
 					Rpc.layer(outdated),
 					Files,
 					Attachments,
-					ReplyRoute,
+					HttpApiBuilder.layer(DeskHttpApi).pipe(Layer.provide(Handlers)),
 					// The page as built by Vite (`bun install`, or `bun run page` while editing it); unbuilt, it's a 404.
 					// Any other path is one of the page's own routes (`/sessions/<id>/…`): it gets index.html.
 					HttpStaticServer.layer({ root: page, spa: true }),
@@ -249,7 +221,7 @@ export const server = (port: Port | 0) =>
 				port,
 				hostname: host,
 				gracefulShutdownTimeout: "1 second",
-				// The user's files come in one request (`/reply`), streamed to disk: no limit but the disk's.
+				// The user's files come in one request (`POST /api/reply`), streamed to disk: no limit but the disk's.
 				maxRequestBodySize: Number.MAX_SAFE_INTEGER,
 			}),
 		).pipe(

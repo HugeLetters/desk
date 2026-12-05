@@ -28,7 +28,7 @@ export const register = (ctx: Context, desk: Desk) =>
 				yield* desk.sync;
 
 				const page = Option.isSome(on)
-					? (yield* desk.calls.service((client) => client.page({ session: on.value }))).url
+					? (yield* desk.calls.service((api) => api.page({ query: { session: on.value } }))).url
 					: undefined;
 				const url = page?.href;
 				const text = url

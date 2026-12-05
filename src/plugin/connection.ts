@@ -1,6 +1,7 @@
 /**
  * A plugin instance's connection to the desk service: an RPC client of `DeskApi` (`api.ts`) over a WebSocket to the
- * service's port (`ws://127.0.0.1:<port>/rpc`), the port setting's. While it's needed (a session here is in desk
+ * service's port (`ws://127.0.0.1:<port>/rpc`), the port setting's, and, once the service has said `hello`, a client of
+ * `DeskHttpApi` (`http-api.ts`) for its requests, over HTTP to the same port with the same bearer token. While it's needed (a session here is in desk
  * mode), it starts the service (detached, so it outlives this OpenCode) when nothing listens there, says `hello`, and
  * holds `attach` open, answering the service's calls into this OpenCode (`serve`) as they come on it. When the service
  * goes, it does it all again, starting a new one; requests wait for that.
@@ -21,6 +22,10 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equivalence from "effect/Equivalence";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -34,6 +39,7 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as Socket from "effect/socket/Socket";
 import { DeskApi, type Outcome, type Prompt, type ServiceCall, type SessionInfo } from "../api/api";
+import { DeskHttpApi } from "../api/http-api";
 import { protocol } from "../api/protocol";
 import { challenge, host, rpcUrl, serviceUrl, withToken } from "../api/routes";
 import type { SessionID } from "../model/entry";
@@ -48,7 +54,11 @@ import type { Failure, OpenCodeError } from "./sessions";
 /** The service can't be reached, or won't take this plugin (the message says why). */
 export class DeskError extends Data.TaggedError("DeskError")<{ readonly message: string }> {}
 
+/** The service's live API (`api.ts`): `attach`, and what belongs to that connection. */
 export interface Client extends RpcClient.FromGroup<typeof DeskApi, RpcClientError.RpcClientError> {}
+
+/** The service's requests and answers (`http-api.ts`), over HTTP, let in by the token. */
+export type Api = Effect.Success<ReturnType<typeof apiClient>>;
 
 /** `R`: what starting the service needs. */
 export interface Options<R = never> {
@@ -82,9 +92,10 @@ export interface Options<R = never> {
 	readonly needed?: boolean;
 }
 
-/** A live link: the service's API, its page's URL from its answer to `hello`, and the token it was let in with. */
+/** A live link: the service's APIs, its page's URL from its answer to `hello`, and the token it was let in with. */
 export interface Link {
 	readonly client: Client;
+	readonly api: Api;
 	readonly url: URL;
 	readonly token: Redacted.Redacted<string>;
 }
@@ -95,8 +106,10 @@ export interface Connection {
 	 * false hangs up. Done once the connection has taken it in.
 	 */
 	readonly needsConnection: (needed: boolean) => Effect.Effect<void>;
-	/** The service's API, once connected; fails at once while off or refused. */
+	/** The service's live API, once connected; fails at once while off or refused. */
 	readonly client: Effect.Effect<Client, DeskError>;
+	/** The service's requests, once connected; fails at once while off or refused. */
+	readonly api: Effect.Effect<Api, DeskError>;
 	/** The service's API if connected right now. */
 	readonly live: Effect.Effect<Option.Option<Client>>;
 	/** The page's URL, from the service's answer to `hello`. */
@@ -146,7 +159,7 @@ export const reconcile = (state: State, event: Event): State => {
 			return !event.needed ? State.Off() : state._tag === "Off" ? State.Connecting() : state;
 		case "Hello":
 			return state._tag === "Connecting"
-				? State.Live({ client: event.client, url: event.url, token: event.token })
+				? State.Live({ client: event.client, api: event.api, url: event.url, token: event.token })
 				: state;
 		case "Dropped":
 			return state._tag === "Connecting" || state._tag === "Live" ? State.Backoff({ message: event.message }) : state;
@@ -205,6 +218,13 @@ const refusesToken = (port: Port, token: Redacted.Redacted<string>) =>
  */
 const refused = (error: RpcClientError.RpcClientError) =>
 	error.reason._tag === "SocketOpenError" && error.reason.kind !== "Timeout";
+
+/** The service's requests, from its page's `url`: HTTP with the bearer header, like its WebSocket's. */
+const apiClient = (url: URL, token: Redacted.Redacted<string>) =>
+	HttpApiClient.make(DeskHttpApi, {
+		baseUrl: url,
+		transformClient: HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
+	}).pipe(Effect.provide(FetchHttpClient.layer));
 
 /** The bearer header a plugin is let in by. */
 const authorization = (token: Redacted.Redacted<string>) => ({ authorization: `Bearer ${Redacted.value(token)}` });
@@ -323,7 +343,7 @@ export const make = Effect.fn("Connection.make")(function* <R = never>(options: 
 			);
 			if (Option.isNone(greeted)) return;
 
-			yield* emit(Event.Hello({ client, url: greeted.value, token }));
+			yield* emit(Event.Hello({ client, api: yield* apiClient(greeted.value, token), url: greeted.value, token }));
 			yield* client
 				.attach({ directory: options.directory, sessions: yield* options.modes })
 				.pipe(Stream.runForEach((call) => Effect.forkScoped(answer(client, call))));
@@ -361,6 +381,7 @@ export const make = Effect.fn("Connection.make")(function* <R = never>(options: 
 				.send(Event.Need({ needed }))
 				.pipe(Effect.andThen(actor.until(Option.liftPredicate(settled(needed)))), Effect.asVoid),
 		client: Effect.map(live, (now) => now.client),
+		api: Effect.map(live, (now) => now.api),
 		live: Effect.map(actor.state, (state) => (state._tag === "Live" ? Option.some(state.client) : Option.none())),
 		url: Effect.map(live, (now) => now.url),
 		authorize: (page) => Effect.map(live, (now) => withToken(page, now.token)),
@@ -368,7 +389,7 @@ export const make = Effect.fn("Connection.make")(function* <R = never>(options: 
 			Stream.map(
 				(state): Option.Option<Link> =>
 					state._tag === "Live"
-						? Option.some({ client: state.client, url: state.url, token: state.token })
+						? Option.some({ client: state.client, api: state.api, url: state.url, token: state.token })
 						: Option.none(),
 			),
 			Stream.changesWith(sameLink),

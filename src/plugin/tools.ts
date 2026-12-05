@@ -107,7 +107,7 @@ const tools = (ctx: Context, desk: Desk) => {
 			execute: tool(
 				Effect.fnUntraced(function* (question: Question, sessionID) {
 					const by = yield* agent(sessionID);
-					const asked = yield* service((client) => client.ask({ by, question }));
+					const asked = yield* service((api) => api.ask({ payload: { by, question } }));
 					return `Asked ${asked.id}${asked.parent === null ? "" : `, under ${asked.parent}`}.`;
 				}),
 			),
@@ -123,7 +123,7 @@ const tools = (ctx: Context, desk: Desk) => {
 			// Rarely needed: in Code Mode, out of every request's tool list (`desk_ask` names it).
 			options: { codemode: true },
 			execute: tool((input: { id: EntryId; parent: EntryId }) =>
-				service((client) => client.adopt(input)).pipe(Effect.as(`Filed ${input.id} under ${input.parent}.`)),
+				service((api) => api.adopt({ payload: input })).pipe(Effect.as(`Filed ${input.id} under ${input.parent}.`)),
 			),
 		}),
 		define({
@@ -133,7 +133,7 @@ const tools = (ctx: Context, desk: Desk) => {
 			input: Schema.Struct({ id: EntryId, body: described(Schema.String, "The answer, in Markdown.") }),
 			options: { codemode: false },
 			execute: tool((input: { id: EntryId; body: string }, sessionID) =>
-				Effect.flatMap(agent(sessionID), (by) => service((client) => client.answer({ by, ...input }))).pipe(
+				Effect.flatMap(agent(sessionID), (by) => service((api) => api.answer({ payload: { by, ...input } }))).pipe(
 					Effect.as(`Answered ${input.id}.`),
 				),
 			),
@@ -145,7 +145,7 @@ const tools = (ctx: Context, desk: Desk) => {
 			input: Schema.Struct({ id: EntryId }),
 			options: { codemode: false },
 			execute: tool((input: { id: EntryId }, sessionID) =>
-				Effect.flatMap(agent(sessionID), (by) => service((client) => client.resolve({ by, id: input.id }))).pipe(
+				Effect.flatMap(agent(sessionID), (by) => service((api) => api.resolve({ payload: { by, id: input.id } }))).pipe(
 					Effect.as(`Resolved ${input.id}.`),
 				),
 			),
@@ -157,8 +157,8 @@ const tools = (ctx: Context, desk: Desk) => {
 			// Rarely needed: in Code Mode, out of every request's tool list (`desk_ask` names it).
 			options: { codemode: true },
 			execute: tool((input: { id: EntryId; priority: Priority; subtree?: boolean | undefined }) =>
-				service((client) =>
-					client.prioritize({ id: input.id, priority: input.priority, subtree: input.subtree ?? false }),
+				service((api) =>
+					api.prioritize({ payload: { id: input.id, priority: input.priority, subtree: input.subtree ?? false } }),
 				).pipe(Effect.as(`Set ${input.id} to ${input.priority}${input.subtree ? " (with everything below it)" : ""}.`)),
 			),
 		}),
@@ -170,7 +170,7 @@ const tools = (ctx: Context, desk: Desk) => {
 			options: { codemode: false },
 			execute: tool((input: { id?: EntryId | undefined }, sessionID) =>
 				Effect.flatMap(getRootSessionId(sessionID), (session) =>
-					service((client) => client.list({ session, id: input.id })),
+					service((api) => api.list({ query: { session, id: input.id } })),
 				),
 			),
 		}),
@@ -183,7 +183,7 @@ const tools = (ctx: Context, desk: Desk) => {
 			options: { codemode: true },
 			execute: tool((input: { from: SessionID }, sessionID) =>
 				Effect.flatMap(agent(sessionID), (by) =>
-					service((client) => client.claim({ by, from: input.from })).pipe(
+					service((api) => api.claim({ payload: { by, from: input.from } })).pipe(
 						Effect.map((count) => `Claimed ${count} ${count === 1 ? "entry" : "entries"} from ${input.from}'s desk.`),
 					),
 				),

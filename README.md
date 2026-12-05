@@ -58,9 +58,9 @@ flowchart LR
     P1[plugin instance] --- P2[plugin instance]
     T[TUI badge] <-- "plugin RPC desk: status of a session, changed" --> P1
   end
-  P1 <-- "WebSocket :47400/rpc: hello, attach (calls back: session, prompt), desk_* requests, moved" --> S
+  P1 <-- "WebSocket :47400/rpc: hello, attach (calls back: session, prompt), modes, moved; HTTP :47400/api: desk_* requests" --> S
   P2 <--> S
-  B[pages in the browser] <-- "the page over HTTP, the user's drafts and their files (POST /reply); WebSocket /rpc: view" --> S
+  B[pages in the browser] <-- "the page over HTTP, requests and the user's drafts with their files (/api); WebSocket /rpc: view" --> S
   S[desk service<br/>one per machine]
   S --- F[(~/.local/share/desk/<br/>&lt;id&gt;.md, attachments/)]
 ```
@@ -68,16 +68,20 @@ flowchart LR
 - **The service** (`src/service/main.ts`, Effect on Bun) is the only thing that touches the store. It has one server,
   on 127.0.0.1 (`host` in `src/api/routes.ts`; not a setting, so the API is never open to other machines) at the
   `port` setting (47400), and no other port: taken by another program, the service doesn't start
-  (it logs why). There it serves the page, and the desk's API at `/rpc`, a WebSocket, for the page and the plugins
-  alike, and takes the user's drafts with their files as one multipart `POST /reply`, each file streamed to disk (no
+  (it logs why). There it serves the page, and the desk's API for the page and the plugins alike in two parts: what
+  needs a connection that stays open at `/rpc`, a WebSocket, and every request and answer over HTTP under `/api`,
+  including the user's drafts with their files as one multipart `POST /api/reply`, each file streamed to disk (no
   size limit); and it delivers answers.
   One per store: it registers itself in `<store>/service.json` (`{ pid, protocol, url }`, `src/service/storage/registration.ts`),
   created exclusively, like OpenCode's own `service.json`. That's the only lock: a second service finds a live
   registration and exits, a dead one's is replaced. Clients find the service by its port, not there.
-  The API is one `effect/rpc` group, `DeskApi` (`src/api/api.ts`), checked on both sides; what the desk refuses comes
-  back typed and is worded by the plugin or the page (`src/model/wording.ts`). Each request whose rules depend on who's
+  The live part is one `effect/rpc` group, `DeskApi` (`src/api/api.ts`): `hello`, `attach`, what belongs to that
+  connection (`reply` to the service's calls, `modes`, `moved`) and `view`. The rest is a declared `effect/http-api`,
+  `DeskHttpApi` (`src/api/http-api.ts`: `ask`, `answer`, `resolve`, `adopt`, `prioritize`, `claim`, `list`, `page`,
+  `discard`, `reply`), served by `HttpApiBuilder` and called by generated clients. Both are checked on both sides; what the
+  desk refuses comes back typed (status 409) and is worded by the plugin or the page (`src/model/wording.ts`). Each request whose rules depend on who's
   calling names its caller (`by`): an agent, in its session and directory, or the user (data, not a credential:
-  the credential is the store's token, which every client needs to get in at all; see [Security](#security)). Its version is a hash of the contract's code (`api.ts`, `entry.ts`,
+  the credential is the store's token, which every client needs to get in at all; see [Security](#security)). Its version is a hash of the contract's code (`api.ts`, `http-api.ts`, `entry.ts`,
   `errors.ts`, `bun.lock`; `src/api/protocol.ts`), so nothing is bumped by hand. On `hello` with
   another version, a service whose contract on disk changed since it loaded retires (the plugin starts the new one);
   otherwise the plugin is told to `/reload`. So a contract change restarts the service by itself (the plugin reloads
@@ -85,7 +89,8 @@ flowchart LR
   (plugin connection or open page) goes, or on a signal, within about a second even with pages open.
 - **A plugin instance** (`src/plugin/`, an Effect plugin: `@opencode/plugin/effect`) is a thin, stateless client, one per
   directory OpenCode works in. While a session in its directory is in desk mode, it connects to
-  `ws://127.0.0.1:<port>/rpc`, starting the service detached if nothing listens on the port, with this plugin's options (log:
+  `ws://127.0.0.1:<port>/rpc` (its requests then go over HTTP to the same port, `/api`, with the same token),
+  starting the service detached if nothing listens on the port, with this plugin's options (log:
   `<store>/service.log`; past 1 MiB a start sets it aside as `service.log.1`, replacing the one before), says `hello`, and holds `attach` open with those
   sessions (later changes as `modes`); it hangs up when the last one turns desk mode off. Connected, it reconnects
   (restarting the service) if the connection drops. It is also the service's only way into OpenCode: the service's
@@ -121,12 +126,12 @@ flowchart LR
 | Directory                | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/model/`             | the entry and its rules, shared by every side: `entry.ts` (the entry, its file format, whose turn it is, the desk's order), `lifecycle.ts` (what can happen to one entry: a pure `reconcile(entry, event)`, the entry after or why it's refused), `errors.ts` (the refusals), `wording.ts` (how clients word them), `paths.ts` (`AbsolutePath`, `RelativePath`, `Port`: branded, parsed where they come in)                                                                                                                                                                       |
-| `src/api/`               | the contract: `api.ts` (the one RPC group, `DeskApi`, for the page and the plugins; the caller named in each request), `protocol.ts` (its version: a hash of the contract's code), `routes.ts` (the page's paths: `/sessions/<id>`, its entries, `/rpc`)                                                                                                                                                                                                                                 |
+| `src/api/`               | the contract: `api.ts` (the live RPC group, `DeskApi`, for the page and the plugins; the caller named in each request), `http-api.ts` (the requests: `DeskHttpApi`, under `/api`), `protocol.ts` (their version: a hash of the contract's code), `routes.ts` (the page's paths: `/sessions/<id>`, its entries, `/rpc`)                                                                                                                                                                                                                                 |
 | `src/service/`           | the service: `main.ts`, `app.ts` (its layers), `desk.ts` (the rules: ask, answer, adopt, prioritize, resolve, reply into the outbox; each change one transaction), `clients.ts` (idle exit; a machine)                                                                                                                                                                                                                                                                                   |
 | `src/service/storage/`   | the store, the only part of the service that touches it: `storage.ts` (`Storage`: the entries, one transaction at a time, when to read again, attachments, files of an entry's directory; over a `Backend`, a service), `files.ts` (the backend on disk: the flat directory, the desk's only state, read fresh every time; writes land whole), `memory.ts` (the backend in memory, for tests), `registration.ts` (`service.json`: what's in it, the store's lock, a machine; `Storage.publish` and `Storage.registration`; in memory, the store keeps its own)                                                                                |
 | `src/service/delivery/`  | `outbox.ts` (outbox entries → the messages to send), `delivery.ts` (sends them, one machine per due message, retrying on reconnect and every 30 s)                                                                                                                                                                                                                                                                                                                                       |
 | `src/service/opencode/`  | OpenCode as the service reaches it: `opencode.ts` (the connected plugin instances), `sessions.ts` (a desk's name: its session's title and folder, cached)                                                                                                                                                                                                                                                                                                                                |
-| `src/service/transport/` | `api.ts` (what each request does), `rpc.ts` (the API over the WebSocket: the version check, the bridge into the plugins' OpenCode), `http.ts` (the one server: the page, `/rpc`, attachments and files; the port, and only that one)                                                                                                                                                                                                                                                     |
+| `src/service/transport/` | `api.ts` (what each request does), `rpc.ts` (the live API over the WebSocket: the version check, the bridge into the plugins' OpenCode), `http.ts` (the one server: the page, `/api`, `/rpc`, attachments and files; the port, and only that one)                                                                                                                                                                                                                                                     |
 | `src/plugin/`            | `index.ts` (the assembly), `modes.ts` (desk mode in storage, the connection following it), `command.ts` (`/desk-mode`), `tools.ts` (the tools, hiding them), `sessions.ts` (OpenCode's sessions), `calls.ts` (the service, within the timeout), `connection.ts` (connect to the port or start the service; a machine), `badge.ts` (a session's badge from the live connection's `view`, as an OpenCode plugin RPC), `badge-rpc.ts` (that RPC: `status`, `changed`; shared with the TUI) |
 | `src/tui/`               | `index.tsx` (the TUI's footer badge), `badge.ts` (its data: a session's badge, asked of its directory's plugin instance over the plugin RPC, again on `changed`), `rpc-client.ts` (a plugin RPC client from Effect schemas: methods as Effects, events as Streams)                                                                                                                                                                                                                                                                            |
 | `src/shared/`            | `machine.ts` (state machines as actors: a pure `reconcile(state, event) → state`, and what each state runs while it lasts), `settings.ts` (the settings as Effect `Config`: the plugin's options, then `DESK_<NAME>`, then the defaults; `files`: the store, its registration and log, read from them where they're used), `process.ts` (what Effect lacks to start the service detached), `secrets.ts` (the Keychain, through `Bun.secrets`; in memory for tests), `token.ts` (the store's token, in it), `type.ts`, `empty.ts`                                                                                                                                                          |
@@ -140,7 +145,7 @@ absolute path; `src/shared/token.ts`), never in a file. A plugin reads it there 
 may) and sends it as `Authorization: Bearer <token>` on its WebSocket. The links it hands the user (the `/desk-mode`
 message's, the footer badge's) carry it as `?token=`: the service keeps it in the browser as an HttpOnly,
 SameSite=Strict cookie for that port and sends the browser on to the same address without it. Every route needs it, the
-page, `/rpc`, `/reply`, `/files/` and `/attachments/` alike; without it, 401 (the page says to open the desk from OpenCode once).
+page, `/rpc`, `/api`, `/files/` and `/attachments/` alike; without it, 401 (the page says to open the desk from OpenCode once).
 Tokens are compared in constant time and are `Redacted` throughout, so never logged. The Host and Origin checks stay
 as they were (`src/service/transport/http.ts`).
 
