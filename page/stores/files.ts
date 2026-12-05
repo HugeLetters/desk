@@ -38,11 +38,12 @@ export const createFiles = (drafts: Drafts) => {
 
 	const local: Local = (id) => files[id];
 
-	/** A draft as sent: its text and the attachments it still references. */
-	const outgoing = async (draft: { entry: EntryId; text: string }) => ({
-		...draft,
-		files: await Attachments.outgoing(draft.text, (id) => files[id]),
-	});
+	/** The attachments the drafts still reference, to send with them. */
+	const outgoing = (drafts: ReadonlyArray<{ entry: EntryId; text: string }>) =>
+		Attachments.outgoing(
+			drafts.map((draft) => draft.text),
+			(id) => files[id],
+		);
 
 	return { keep, prune, loaded, local, outgoing };
 };

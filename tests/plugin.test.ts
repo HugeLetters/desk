@@ -22,7 +22,7 @@ import { answering, rotateLog } from "../src/plugin/connection";
 import plugin from "../src/plugin/index";
 import { D, P, S } from "./support/ids";
 import { present } from "./support/present";
-import { eventually, rpc as rpcAt, startService } from "./support/service";
+import { eventually, reply, rpc as rpcAt, startService } from "./support/service";
 import { testToken } from "./support/setup";
 
 interface Session {
@@ -264,7 +264,9 @@ test("the plugin is the service's way into its OpenCode: the user's reply goes o
 	const asked = (await first.tool("desk_ask", "ses_main", { title: "Deliver me?", body: "Details." })).content;
 	const id = present(present(/Asked ([0-9a-f-]{36})/.exec(asked))[1]) as EntryId;
 	const page = `http://127.0.0.1:${port}/`;
-	await rpc(page, (desk) => desk.send({ entry: id, text: "Yes, deliver.", files: [] }));
+	await reply(page, { drafts: [{ entry: id, text: "Yes, deliver." }], delivery: "steer" }, [], {
+		authorization: `Bearer ${testToken}`,
+	});
 	const prompt = await eventually(() => first.prompts.find((candidate) => candidate.text.includes("Yes, deliver.")));
 	expect(prompt.sessionID).toBe("ses_main");
 	expect(prompt.id).toMatch(/^msg_/);

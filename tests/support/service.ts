@@ -18,8 +18,8 @@ import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import { DeskApi } from "../../src/api/api";
-import { link, rpcPath, tokenCookie } from "../../src/api/routes";
+import { DeskApi, type Draft, Replied, Reply } from "../../src/api/api";
+import { link, replyPath, rpcPath, tokenCookie } from "../../src/api/routes";
 import { Refusal } from "../../src/model/errors";
 import { Port } from "../../src/model/paths";
 import { refusal } from "../../src/model/wording";
@@ -135,6 +135,9 @@ export async function startService(
 			fetch(`${url}${path}`, { ...init, headers: { ...cookie, ...(init.headers as Record<string, string>) } }),
 		/** The API, as the page calls it: with its cookie. */
 		rpc: <A, E>(f: (desk: Effect.Success<typeof client>) => Effect.Effect<A, E>) => rpc(url, f, cookie),
+		/** Sends the user's drafts and their files, as the page does: one multipart POST. */
+		reply: (drafts: ReadonlyArray<Draft>, delivery: "queue" | "steer" = "queue", files: ReadonlyArray<Sent> = []) =>
+			reply(url, { drafts, delivery }, files, cookie),
 		clients: () => Effect.runPromise(Context.get(services, Clients).count),
 		/** How many plugin instances are attached. */
 		attached: () => Effect.runPromise(Context.get(services, OpenCode).connected),
@@ -149,6 +152,32 @@ export async function startService(
 }
 
 const client = RpcClient.make(DeskApi);
+
+/** A file sent with a reply: the id its draft references it by (`attachment:<id>`). */
+export interface Sent {
+	readonly id: string;
+	readonly name: string;
+	readonly data: Blob;
+}
+
+/**
+ * Sends drafts to the service at `url` as the page does (`api.ts`'s `Reply`); resolves to how many went, or rejects
+ * with the desk's refusal.
+ */
+export const reply = async (
+	url: string,
+	payload: Reply,
+	files: ReadonlyArray<Sent>,
+	headers?: Record<string, string>,
+): Promise<number> => {
+	const form = new FormData();
+	form.append("reply", JSON.stringify(Schema.encodeSync(Reply)(payload)));
+	for (const file of files) form.append(file.id, file.data, file.name);
+	const response = await fetch(link(new URL(url), replyPath), { method: "POST", body: form, headers });
+	if (response.status === 409) throw Schema.decodeUnknownSync(Refusal)(await response.json());
+	if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+	return Schema.decodeUnknownSync(Replied)(await response.json()).count;
+};
 
 /** The desk's API of the service whose page is at `url` (`http://127.0.0.1:<port>/`): its WebSocket, `/rpc`. */
 export const wsUrl = (url: string) => link(new URL(url), rpcPath).href.replace(/^http/, "ws");

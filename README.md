@@ -60,7 +60,7 @@ flowchart LR
   end
   P1 <-- "WebSocket :47400/rpc: hello, attach (calls back: session, prompt), desk_* requests, moved" --> S
   P2 <--> S
-  B[pages in the browser] <-- "the page over HTTP; WebSocket /rpc: view, the user's drafts" --> S
+  B[pages in the browser] <-- "the page over HTTP, the user's drafts and their files (POST /reply); WebSocket /rpc: view" --> S
   S[desk service<br/>one per machine]
   S --- F[(~/.local/share/desk/<br/>&lt;id&gt;.md, attachments/)]
 ```
@@ -69,7 +69,8 @@ flowchart LR
   on 127.0.0.1 (`host` in `src/api/routes.ts`; not a setting, so the API is never open to other machines) at the
   `port` setting (47400), and no other port: taken by another program, the service doesn't start
   (it logs why). There it serves the page, and the desk's API at `/rpc`, a WebSocket, for the page and the plugins
-  alike; and it delivers answers.
+  alike, and takes the user's drafts with their files as one multipart `POST /reply`, each file streamed to disk (no
+  size limit); and it delivers answers.
   One per store: it registers itself in `<store>/service.json` (`{ pid, protocol, url }`, `src/service/storage/registration.ts`),
   created exclusively, like OpenCode's own `service.json`. That's the only lock: a second service finds a live
   registration and exits, a dead one's is replaced. Clients find the service by its port, not there.
@@ -139,7 +140,7 @@ absolute path; `src/shared/token.ts`), never in a file. A plugin reads it there 
 may) and sends it as `Authorization: Bearer <token>` on its WebSocket. The links it hands the user (the `/desk-mode`
 message's, the footer badge's) carry it as `?token=`: the service keeps it in the browser as an HttpOnly,
 SameSite=Strict cookie for that port and sends the browser on to the same address without it. Every route needs it, the
-page, `/rpc`, `/files/` and `/attachments/` alike; without it, 401 (the page says to open the desk from OpenCode once).
+page, `/rpc`, `/reply`, `/files/` and `/attachments/` alike; without it, 401 (the page says to open the desk from OpenCode once).
 Tokens are compared in constant time and are `Redacted` throughout, so never logged. The Host and Origin checks stay
 as they were (`src/service/transport/http.ts`).
 

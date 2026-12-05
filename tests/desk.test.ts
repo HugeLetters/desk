@@ -14,7 +14,6 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -22,7 +21,7 @@ import { Refusal } from "../src/model/errors";
 import type { RelativePath } from "../src/model/paths";
 import { refusal } from "../src/model/wording";
 import { Desk, type Question } from "../src/service/desk";
-import { Backend, Storage } from "../src/service/storage/storage";
+import { Storage } from "../src/service/storage/storage";
 import * as Settings from "../src/shared/settings";
 import { D, E, S } from "./support/ids";
 import { present } from "./support/present";
@@ -63,26 +62,14 @@ const stored = (file: RelativePath) =>
 		),
 	);
 
-/**
- * Memory storage that records the path of every attachment it stores, in `files`; the `failing`th one (counting from 1)
- * can't be stored. Its own backend: the memory one, wrapped.
- */
-const recording = (files: Array<RelativePath>, failing?: number) => {
-	let tries = 0;
-	const backend = Layer.effect(
-		Backend,
-		Effect.map(Backend, (memory) =>
-			Backend.of({
-				...memory,
-				attach: (file, data) =>
-					++tries === failing
-						? Effect.die("disk full")
-						: Effect.tap(memory.attach(file, data), () => Effect.sync(() => files.push(file))),
-			}),
+/** Uploads `text` as the file `name`, as \`/reply\` does with a file the user sends; its path below the store. */
+const upload = (name: string, text: string) =>
+	Effect.runPromise(
+		Effect.provideContext(
+			Storage.use((storage) => storage.upload(name, Stream.make(bytes(text)))),
+			services,
 		),
-	).pipe(Layer.provide(Backend.memory()));
-	return Storage.layerFromBackend.pipe(Layer.provide(backend), Layer.provide(Path.layer));
-};
+	);
 
 describe("the rules, on memory storage", () => {
 	beforeEach(() => open());
@@ -154,78 +141,51 @@ describe("the rules, on memory storage", () => {
 		expect(root).not.toContain("More");
 	});
 
-	test("replies are all or nothing, and a refused one stores no attachments", async () => {
-		await close();
-		const files: Array<RelativePath> = [];
-		await open(recording(files));
+	test("replies are all or nothing, and a refused one discards the files sent with it", async () => {
 		const entry = await ask("A?");
 		const local = crypto.randomUUID();
-		const files_ = [{ id: local, name: "a.png", data: bytes("AAAA") }];
+		const file = await upload("a.png", "AAAA");
 		const error = await failure((d) =>
 			d.reply(
 				[
-					{ entry: entry.id, text: `![a](attachment:${local})`, files: files_ },
+					{ entry: entry.id, text: `![a](attachment:${local})` },
 					{ entry: E("gone"), text: "x" },
 				],
 				"queue",
+				new Map([[local, file]]),
 			),
 		);
 		expect(error).toContain("No desk entry gone");
 		expect((await entries())[0]).toMatchObject({ status: "open", pending: null });
-		expect(files).toEqual([]);
+		expect(await stored(file)).toBe(false);
 		expect(
 			await failure((d) => d.reply([{ entry: entry.id, text: `![b](attachment:${crypto.randomUUID()})` }], "queue")),
 		).toContain("missing from the draft");
 	});
 
-	test("an attachment that can't be stored takes the ones stored before it with it", async () => {
-		await close();
-		// The second attachment fails to store.
-		const files: Array<RelativePath> = [];
-		await open(recording(files, 2));
-		const entry = await ask("A?");
-		const [a, b] = [crypto.randomUUID(), crypto.randomUUID()];
-		const text = `![a](attachment:${a}) ![b](attachment:${b})`;
-		const files_ = [
-			{ id: a, name: "a.png", data: bytes("AAAA") },
-			{ id: b, name: "b.png", data: bytes("AAAA") },
-		];
-		expect(await failure((d) => d.reply([{ entry: entry.id, text, files: files_ }], "queue"))).not.toBe("succeeded");
-		expect(files).toHaveLength(1);
-		expect(await stored(present(files[0]))).toBe(false);
-		expect((await entries())[0]).toMatchObject({ status: "open", pending: null });
-	});
-
-	test("only referenced attachments are stored, and they go with the last entry pointing at them", async () => {
-		await close();
-		const files: Array<RelativePath> = [];
-		await open(recording(files));
+	test("the texts link the files they reference; one no text references is discarded; a file goes with the last entry linking it", async () => {
 		const entry = await ask("A?");
 		const [kept, dropped] = [crypto.randomUUID(), crypto.randomUUID()];
+		const keptFile = await upload("kept.png", "AAAA");
+		const droppedFile = await upload("dropped.png", "BBBB");
 		await desk((d) =>
 			d.reply(
-				[
-					{
-						entry: entry.id,
-						text: `![kept](attachment:${kept})`,
-						files: [
-							{ id: kept, name: "kept.png", data: bytes("AAAA") },
-							{ id: dropped, name: "dropped.png", data: bytes("BBBB") },
-						],
-					},
-				],
+				[{ entry: entry.id, text: `![kept](attachment:${kept})` }],
 				"queue",
+				new Map([
+					[kept, keptFile],
+					[dropped, droppedFile],
+				]),
 			),
 		);
-		expect(files).toHaveLength(1);
-		const file = present(files[0]);
-		expect(file).toMatch(/^attachments\/[0-9a-f-]{36}\.png$/);
-		expect(await stored(file)).toBe(true);
+		expect(keptFile).toMatch(/^attachments\/[0-9a-f-]{36}\.png$/);
+		expect(await stored(keptFile)).toBe(true);
+		expect(await stored(droppedFile)).toBe(false);
 		const answered = present((await entries())[0]);
-		expect(answered.answer).toBe(`![kept](/${file})`);
+		expect(answered.answer).toBe(`![kept](/${keptFile})`);
 		await desk((d) => d.delivered(present(answered.pending).message));
 		await desk((d) => d.resolve(entry.id, "agent"));
-		expect(await stored(file)).toBe(false);
+		expect(await stored(keptFile)).toBe(false);
 	});
 
 	test("untold entries stay while their session's desk has something unresolved, also once claimed; they go with the last one", async () => {

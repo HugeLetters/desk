@@ -76,8 +76,8 @@ export const createDesk = (session: Accessor<string | undefined>) => {
 	/** Every draft, one queued message per session. */
 	const submit = () =>
 		toast.attempt(async () => {
-			const sent = await Promise.all(drafts.pending().map(files.outgoing));
-			const count = await Rpc.call((client) => client.submit({ drafts: sent }));
+			const sent = drafts.pending();
+			const count = await Rpc.reply({ drafts: sent, delivery: "queue" }, files.outgoing(sent));
 			drafts.setDrafts(reconcile({}));
 			await files.prune();
 			return `Submitted ${count} draft${count === 1 ? "" : "s"}; queued for the agents`;
@@ -87,8 +87,7 @@ export const createDesk = (session: Accessor<string | undefined>) => {
 	const sendNow = (entry: Entry) => {
 		const draft = { entry: entry.id, text: drafts.drafts[entry.id] ?? "" };
 		return toast.attempt(async () => {
-			const sent = await files.outgoing(draft);
-			await Rpc.call((client) => client.send(sent));
+			await Rpc.reply({ drafts: [draft], delivery: "steer" }, files.outgoing([draft]));
 			drafts.setDrafts(draft.entry, undefined);
 			await files.prune();
 			return "Sent to the agents";

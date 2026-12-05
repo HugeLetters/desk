@@ -55,8 +55,12 @@ export const memory = Effect.fn("Storage.memory")(function* (
 		write: (entry) => Ref.update(entries, (all) => new Map(all).set(entry.id, serialize(entry))),
 		remove: (id) => Ref.update(entries, (all) => without(all, new Set([id]))),
 		attach: (relative, data) =>
-			Effect.flatMap(Clock.currentTimeMillis, (modified) =>
-				Ref.update(attachments, (all) => new Map(all).set(relative, { data: data.slice(), modified })),
+			Effect.flatMap(Stream.runCollect(data), (chunks) =>
+				Effect.flatMap(Clock.currentTimeMillis, (modified) =>
+					Ref.update(attachments, (all) =>
+						new Map(all).set(relative, { data: new Uint8Array(Buffer.concat([...chunks])), modified }),
+					),
+				),
 			),
 		detach: (files) => Ref.update(attachments, (all) => without(all, new Set(files))),
 		attachment: (relative) => Effect.map(Ref.get(attachments), (all) => content(all.get(relative))),

@@ -4,7 +4,6 @@
  */
 
 import * as Effect from "effect/Effect";
-import type { Attachment } from "../src/api/api";
 import { referencedAttachments } from "../src/model/entry";
 import * as Database from "./database";
 
@@ -28,14 +27,9 @@ export const remove = (ids: Iterable<string>) =>
 		),
 	);
 
-/** The files a draft's text references, ready to send. Ids it can't find are left to the desk to refuse. */
-export async function outgoing(text: string, files: (id: string) => Local | undefined): Promise<Array<Attachment>> {
-	return Promise.all(
-		[...referenced(text)].flatMap((id) => {
-			const file = files(id);
-			if (!file) return [];
-
-			return [file.blob.bytes().then((data) => ({ id, name: file.name, data }))];
-		}),
-	);
-}
+/** The files the drafts' texts reference, by id. Ids it can't find are left to the desk to refuse. */
+export const outgoing = (texts: ReadonlyArray<string>, files: (id: string) => Local | undefined) =>
+	[...new Set(texts.flatMap((text) => [...referenced(text)]))].flatMap((id) => {
+		const file = files(id);
+		return file ? [file] : [];
+	});

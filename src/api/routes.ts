@@ -32,6 +32,9 @@ export const up = (pathname: string) => {
 /** The desk's API (`api.ts`), a WebSocket beside the routes, for the page and the plugins alike. */
 export const rpcPath = "/rpc";
 
+/** Where the page sends the user's drafts and their files: one multipart POST (`api.ts`'s `Reply`). */
+export const replyPath = "/reply";
+
 /**
  * The one host the service listens on and its clients reach it at: loopback only. Not a setting, deliberately: bound
  * anywhere else, the API (which trusts its callers, `api.ts`) would be open to other machines.

@@ -6,14 +6,14 @@
  *
  * The caller is named in each request whose rules depend on who's calling (`by`): an agent, in its (top-level) session
  * and the directory that session works in, or the user. It's data, not a credential: everything runs locally, as the
- * user. Requests about a desk or an entry name that (a `session`, an `id`); the user's drafts (`submit`, `send`,
- * `discard`) are the user's by definition.
+ * user. Requests about a desk or an entry name that (a `session`, an `id`); the user's drafts (`discard`, and
+ * sending them, {@link Reply}) are the user's by definition.
  *
  * A plugin instance says `hello` (the one request whose shape never changes, so two versions can always compare), then
  * holds `attach` open for as long as it's connected: the attachment lives exactly as long as that stream. The service
  * can't call a client, so its calls into the plugin's OpenCode (look a session up, prompt one) go out on that stream as
  * `ServiceCall`s, and the plugin answers each with `reply`; `modes` and `moved` keep the service up to date. The page
- * doesn't call those: it holds `view` open instead, and sends the user's drafts.
+ * doesn't call those: it holds `view` open instead, and sends the user's drafts over HTTP ({@link Reply}).
  */
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -83,20 +83,21 @@ export const Question = Schema.Struct({
 });
 export interface Question extends Identity<typeof Question.Type> {}
 
-/** An attachment the page sends: its bytes, base64 on the wire. */
-export const Attachment = Schema.Struct({ id: Schema.String, name: Schema.String, data: Schema.Uint8ArrayFromBase64 });
-export interface Attachment extends Identity<typeof Attachment.Type> {}
+/**
+ * The user's text for an entry: an answer, or (on their own question) a follow-up. Its Markdown references the files
+ * sent with it as `attachment:<id>`; sending stores them as `attachments/<uuid>.<ext>`.
+ */
+export const Draft = Schema.Struct({ entry: EntryId, text: Schema.String });
+export interface Draft extends Identity<typeof Draft.Type> {}
 
 /**
- * The user's text for an entry: an answer, or (on their own question) a follow-up. `files` holds the attachments the
- * text references (`attachment:<id>` in its Markdown); sending stores them as `attachments/<uuid>.<ext>`.
+ * The user's drafts, sent: not over the WebSocket but as one `multipart/form-data` POST to `replyPath` (`routes.ts`), so their
+ * files stream to disk whatever their size. Its `reply` field is this, as JSON, first; each file follows as a part
+ * named by its attachment id (the filename its name). Answers {@link Replied}, or a {@link Refusal} (409).
  */
-export const Draft = Schema.Struct({
-	entry: EntryId,
-	text: Schema.String,
-	files: Schema.optional(Schema.Array(Attachment)),
-});
-export interface Draft extends Identity<typeof Draft.Type> {}
+export const Reply = Schema.Struct({ drafts: Schema.Array(Draft), delivery: Delivery });
+export interface Reply extends Identity<typeof Reply.Type> {}
+export const Replied = Schema.Struct({ count: Schema.Int });
 
 /** A desk: a top-level session's, named after it (`sessions.ts`). */
 export const DeskName = Schema.Struct({
@@ -151,7 +152,7 @@ export const DeskApi = RpcGroup.make(
 		success: Schema.Struct({ id: EntryId, parent: Schema.NullOr(EntryId), url: Schema.URLFromString }),
 		error: Refusal,
 	}),
-	/** An agent answers the user's question; the user answers with their drafts (`submit`, `send`). */
+	/** An agent answers the user's question; the user answers with their drafts ({@link Reply}). */
 	Rpc.make("answer", { payload: { by: Agent, id: EntryId, body: Schema.String }, error: Refusal }),
 	/** The asker marks their question done. */
 	Rpc.make("resolve", { payload: { by: Caller, id: EntryId }, error: Refusal }),
@@ -169,10 +170,6 @@ export const DeskApi = RpcGroup.make(
 	Rpc.make("page", { payload: { session: SessionID }, success: Schema.Struct({ url: Schema.URLFromString }) }),
 	/** `session`'s desk now, then after every change; without one, only the list of desks. */
 	Rpc.make("view", { payload: { session: Schema.optional(Schema.String) }, success: View, stream: true }),
-	/** The user's drafts, all or nothing; one queued message per session. Returns how many went. */
-	Rpc.make("submit", { payload: { drafts: Schema.Array(Draft) }, success: Schema.Int, error: Refusal }),
-	/** One of the user's drafts, steering its session's current turn. */
-	Rpc.make("send", { payload: Draft, error: Refusal }),
 	/** The user gives up on delivering an entry's undelivered text (with the rest of its message); the text stays. */
 	Rpc.make("discard", { payload: { entry: EntryId }, error: Refusal }),
 );

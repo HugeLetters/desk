@@ -32,9 +32,6 @@ import { Api } from "./api";
 const callTimeout = "30 seconds";
 
 /** Whether this service is outdated, given the contract's version on disk now (`build`). */
-/** The biggest message the service takes: a draft's attachments come in it, base64. Local and token-gated. */
-export const maxMessage = 1024 * 1024 * 1024;
-
 export const outdatedBy = <R>(onDisk: Effect.Effect<string, PlatformError.PlatformError, R>) =>
 	onDisk.pipe(
 		Effect.map((now) => now !== protocol),
@@ -188,8 +185,6 @@ const handlers = (outdated: Effect.Effect<boolean, never, FileSystem.FileSystem>
 				list: api.list,
 				page: api.page,
 				view: ({ session }) => Stream.unwrap(Effect.as(clients.hold, api.view(session))),
-				submit: api.submit,
-				send: api.send,
 				discard: api.discard,
 			});
 		}),
@@ -199,6 +194,5 @@ const handlers = (outdated: Effect.Effect<boolean, never, FileSystem.FileSystem>
 export const layer = (outdated: Effect.Effect<boolean, never, FileSystem.FileSystem> = changedOnDisk) =>
 	RpcServer.layerHttp({ group: DeskApi, path: rpcPath, protocol: "websocket" }).pipe(
 		Layer.provide(handlers(outdated)),
-		// Effect's default buffer (16 MiB) refuses a Submit carrying a video; the socket's own limit matches it (http.ts).
-		Layer.provide(RpcSerialization.layerNdjsonWith({ maxBufferSize: maxMessage })),
+		Layer.provide(RpcSerialization.layerNdjson),
 	);

@@ -41,8 +41,6 @@ export class Api extends Context.Service<
 		readonly page: Handler<"page">;
 		readonly claim: Handler<"claim">;
 		readonly view: (session: string | undefined) => Stream.Stream<View>;
-		readonly submit: Handler<"submit">;
-		readonly send: Handler<"send">;
 		readonly discard: Handler<"discard">;
 	}
 >()("desk/Api") {
@@ -139,8 +137,6 @@ export class Api extends Context.Service<
 							// The desk is read again every few seconds anyway: send a view only when it differs.
 							Stream.changesWith(sameView),
 						),
-					submit: ({ drafts }) => desk.reply(drafts, "queue"),
-					send: (draft) => Effect.asVoid(desk.reply([draft], "steer")),
 					discard: ({ entry }) => desk.discard(entry),
 				});
 			}),

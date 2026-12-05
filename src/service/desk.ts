@@ -13,7 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Stream from "effect/Stream";
-import type { Attachment, Draft } from "../api/api";
+import type { Draft } from "../api/api";
 import {
 	ancestors,
 	answerer,
@@ -46,7 +46,7 @@ import {
 	WouldCycle,
 } from "../model/errors";
 import { Event, reconcile } from "../model/lifecycle";
-import type { AbsolutePath } from "../model/paths";
+import type { AbsolutePath, RelativePath } from "../model/paths";
 import { Storage, type Transaction } from "./storage/storage";
 
 type Entries = ReadonlyArray<Entry>;
@@ -94,10 +94,15 @@ export class Desk extends Context.Service<
 		/** `session` takes over `from`'s desk: every entry of `from` becomes `session`'s. Returns how many. */
 		readonly claim: (session: SessionID, from: SessionID) => Effect.Effect<number, Refusal>;
 		/**
-		 * The user's drafts, all or nothing, into the outbox: one message per session. The attachments their texts
-		 * reference are stored on the way, and only if every draft is taken. Returns how many were.
+		 * The user's drafts, all or nothing, into the outbox: one message per session. `uploads`: the files sent with them
+		 * (`Storage.upload`), by the ids their texts reference them by (`attachment:<id>`); the texts link them. Uploads
+		 * that end up linked by nothing (all, when refused) are discarded. Returns how many drafts were taken.
 		 */
-		readonly reply: (drafts: ReadonlyArray<Draft>, delivery: Delivery) => Effect.Effect<number, Refusal>;
+		readonly reply: (
+			drafts: ReadonlyArray<Draft>,
+			delivery: Delivery,
+			uploads?: ReadonlyMap<string, RelativePath>,
+		) => Effect.Effect<number, Refusal>;
 		/** `message` reached its session: its entries' text is no longer pending. */
 		readonly delivered: (message: MessageID) => Effect.Effect<void>;
 		/**
@@ -155,13 +160,13 @@ export class Desk extends Context.Service<
 				yield* store.detach(new Set(texts(pruned).filter((file) => !still.has(file))));
 			});
 
-			/** The draft with its `attachment:<id>` references pointed at the files they'll be stored as. One it references but doesn't carry is refused. */
-			const attachments = (draft: Draft) =>
+			/** The uploads a draft's text references (`attachment:<id>`); one it references that wasn't sent is refused. */
+			const attachments = (draft: Draft, uploads: ReadonlyMap<string, RelativePath>) =>
 				Effect.forEach(referencedAttachments(draft.text), (id) => {
-					const attachment = draft.files?.find((candidate) => candidate.id === id);
-					return attachment
-						? Effect.succeed(attachment)
-						: Effect.fail(new MissingAttachment({ id: draft.entry, attachment: id }));
+					const file = uploads.get(id);
+					return file === undefined
+						? Effect.fail(new MissingAttachment({ id: draft.entry, attachment: id }))
+						: Effect.succeed([id, file] as const);
 				});
 
 			/** The user's draft: the answer when the entry waits on them, otherwise (answered or resolved) a follow-up question below it. */
@@ -325,64 +330,69 @@ export class Desk extends Context.Service<
 						...(followUps.length ? [`Follow-ups: ${followUps.map(line).join("; ")}`] : []),
 					].join("\n\n---\n\n");
 				}),
-				reply: (drafts, delivery) =>
-					storage.transact(
-						Effect.fnUntraced(function* (all, store) {
-							// Apply every draft before writing anything, so a refusal leaves the desk (and its attachments) as it was.
-							// One message per session.
-							const plan = yield* Effect.reduce(
-								drafts,
-								() => ({
-									next: all,
-									outboxes: new Map() as ReadonlyMap<SessionID, MessageID>,
-									uploads: [] as ReadonlyArray<Attachment>,
-								}),
-								Effect.fnUntraced(function* (plan, draft) {
-									const entry = yield* find(plan.next, draft.entry);
-									const message = plan.outboxes.get(entry.session) ?? SessionMessage.ID.create();
-									const uploads = yield* attachments(draft);
-									const reply = yield* replyTo(plan.next, draft, { message, delivery });
-									return {
-										next: replace(plan.next, reply),
-										outboxes: new Map(plan.outboxes).set(entry.session, message),
-										uploads: [...plan.uploads, ...uploads],
-									};
-								}),
-							);
+				reply: (drafts, delivery, uploads = new Map()) =>
+					storage
+						.transact(
+							Effect.fnUntraced(function* (all, store) {
+								// Apply every draft before writing anything, so a refusal leaves the desk (and its attachments) as it was.
+								// One message per session.
+								const plan = yield* Effect.reduce(
+									drafts,
+									() => ({
+										next: all,
+										outboxes: new Map() as ReadonlyMap<SessionID, MessageID>,
+										links: [] as ReadonlyArray<readonly [string, RelativePath]>,
+									}),
+									Effect.fnUntraced(function* (plan, draft) {
+										const entry = yield* find(plan.next, draft.entry);
+										const message = plan.outboxes.get(entry.session) ?? SessionMessage.ID.create();
+										const links = yield* attachments(draft, uploads);
+										const reply = yield* replyTo(plan.next, draft, { message, delivery });
+										return {
+											next: replace(plan.next, reply),
+											outboxes: new Map(plan.outboxes).set(entry.session, message),
+											links: [...plan.links, ...links],
+										};
+									}),
+								);
 
-							// Store the files (all of them, or none: a failed transaction takes those already stored with it), then
-							// point the texts at them.
-							// The user's message to a session carries the notices of what they resolved there since their last one.
-							const told = yield* Effect.forEach(plan.next, (entry) => {
-								const message = plan.outboxes.get(entry.session);
-								return message === undefined
-									? Effect.succeed(entry)
-									: Effect.fromResult(reconcile(entry, Event.Tell({ pending: { message, delivery } })));
-							});
-							const links = new Map(
-								yield* Effect.forEach(plan.uploads, (attachment) =>
-									Effect.map(store.attach(attachment.name, attachment.data), (file) => [attachment.id, file] as const),
+								// The user's message to a session carries the notices of what they resolved there since their last one.
+								const told = yield* Effect.forEach(plan.next, (entry) => {
+									const message = plan.outboxes.get(entry.session);
+									return message === undefined
+										? Effect.succeed(entry)
+										: Effect.fromResult(reconcile(entry, Event.Tell({ pending: { message, delivery } })));
+								});
+								// The texts point at the uploads they reference.
+								const links = new Map(plan.links);
+								const link = (text: string) =>
+									pointAttachments(text, (id) => (links.has(id) ? `/${links.get(id)}` : undefined));
+								const next = told.map((entry) =>
+									all.includes(entry)
+										? entry
+										: {
+												...entry,
+												question: link(entry.question),
+												answer: entry.answer === null ? null : link(entry.answer),
+											},
+								);
+								yield* Effect.forEach(
+									next.filter((entry) => !all.includes(entry)),
+									store.write,
+									{ discard: true },
+								);
+								return { count: drafts.length, linked: new Set(links.values()) };
+							}),
+						)
+						.pipe(
+							// Uploads no entry links go: all of them when refused, the ones no draft referenced otherwise.
+							Effect.onExit((exit) =>
+								storage.discard(
+									[...uploads.values()].filter((file) => exit._tag === "Failure" || !exit.value.linked.has(file)),
 								),
-							);
-							const link = (text: string) =>
-								pointAttachments(text, (id) => (links.has(id) ? `/${links.get(id)}` : undefined));
-							const next = told.map((entry) =>
-								all.includes(entry)
-									? entry
-									: {
-											...entry,
-											question: link(entry.question),
-											answer: entry.answer === null ? null : link(entry.answer),
-										},
-							);
-							yield* Effect.forEach(
-								next.filter((entry) => !all.includes(entry)),
-								store.write,
-								{ discard: true },
-							);
-							return drafts.length;
-						}),
-					),
+							),
+							Effect.map(({ count }) => count),
+						),
 				delivered: (message) =>
 					storage.transact(
 						Effect.fnUntraced(function* (all, store) {

@@ -77,11 +77,12 @@ export const files = Effect.fn("Storage.files")(function* (rescan: Duration.Inpu
 		},
 		remove: (id) => io(fs.remove(file(id), { force: true })),
 		attach: (relative, data) =>
-			io(
-				Effect.andThen(
-					fs.makeDirectory(path.join(root, "attachments"), { recursive: true }),
-					fs.writeFile(path.join(root, relative), data),
-				),
+			Effect.scoped(
+				Effect.gen(function* () {
+					yield* io(fs.makeDirectory(path.join(root, "attachments"), { recursive: true }));
+					const file = yield* io(fs.open(path.join(root, relative), { flag: "w" }));
+					yield* Stream.runForEach(data, (chunk) => io(file.writeAll(chunk)));
+				}),
 			),
 		detach: (files) =>
 			Effect.forEach([...files], (relative) => Effect.ignore(fs.remove(path.join(root, relative), { force: true })), {

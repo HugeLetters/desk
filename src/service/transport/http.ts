@@ -26,7 +26,10 @@ import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
-import { challenge, host, tokenCookie, tokenParam } from "../../api/routes";
+import * as Stream from "effect/Stream";
+import { Reply } from "../../api/api";
+import { challenge, host, replyPath, tokenCookie, tokenParam } from "../../api/routes";
+import { Refusal } from "../../model/errors";
 import { type Port, RelativePath } from "../../model/paths";
 import { Token } from "../../shared/token";
 import { Desk } from "../desk";
@@ -163,6 +166,52 @@ const Attachments = HttpRouter.add(
 	}),
 );
 
+const decodeReply = Schema.decodeUnknownEffect(Schema.fromJsonString(Reply));
+const encodeRefusal = Schema.encodeSync(Refusal);
+
+/**
+ * \`POST /reply\`: the user's drafts and their files, one multipart request (\`api.ts\`'s \`Reply\`). Each file is
+ * streamed to disk as it comes, never whole in memory, so no size limit but the disk's; then the desk takes the drafts.
+ * A request that's malformed, cut off or refused leaves no files behind. The pages see the change on their views.
+ */
+const ReplyRoute = HttpRouter.add(
+	"POST",
+	replyPath,
+	Effect.gen(function* () {
+		const request = yield* HttpServerRequest.HttpServerRequest;
+		const storage = yield* Storage;
+		const desk = yield* Desk;
+		const uploads = new Map<string, RelativePath>();
+		let reply: Reply | undefined;
+		const read = yield* Stream.runForEach(request.multipartStream, (part): Effect.Effect<void, unknown> => {
+			if (part._tag === "Field" && part.key === "reply")
+				return Effect.map(decodeReply(part.value), (decoded) => {
+					reply = decoded;
+				});
+			if (part._tag === "File")
+				return Effect.map(storage.upload(part.name, part.content), (file) => {
+					uploads.set(part.key, file);
+				});
+			return Effect.void;
+		}).pipe(
+			Effect.onInterrupt(() => storage.discard(uploads.values())),
+			Effect.exit,
+		);
+		if (read._tag === "Failure" || reply === undefined) {
+			yield* storage.discard(uploads.values());
+			return HttpServerResponse.text('not a reply: a multipart form with a "reply" field', { status: 400 });
+		}
+
+		// \`reply\` discards the uploads no entry links, refused or not.
+		return yield* desk.reply(reply.drafts, reply.delivery, uploads).pipe(
+			Effect.matchEffect({
+				onFailure: (refusal) => HttpServerResponse.json(encodeRefusal(refusal), { status: 409 }),
+				onSuccess: (count) => HttpServerResponse.json({ count }),
+			}),
+		);
+	}),
+);
+
 /**
  * Serves the page and the API; needs the `HttpServer` (`server`). `outdated`: whether this service is the outdated side
  * when a plugin's protocol differs (`rpc.ts`).
@@ -178,6 +227,7 @@ export const layer = (outdated?: Effect.Effect<boolean, never, FileSystem.FileSy
 					Rpc.layer(outdated),
 					Files,
 					Attachments,
+					ReplyRoute,
 					// The page as built by Vite (`bun install`, or `bun run page` while editing it); unbuilt, it's a 404.
 					// Any other path is one of the page's own routes (`/sessions/<id>/…`): it gets index.html.
 					HttpStaticServer.layer({ root: page, spa: true }),
@@ -199,7 +249,8 @@ export const server = (port: Port | 0) =>
 				port,
 				hostname: host,
 				gracefulShutdownTimeout: "1 second",
-				websocket: { maxPayloadLength: Rpc.maxMessage },
+				// The user's files come in one request (`/reply`), streamed to disk: no limit but the disk's.
+				maxRequestBodySize: Number.MAX_SAFE_INTEGER,
 			}),
 		).pipe(
 			// Bun throws it as it starts to listen.

@@ -6,7 +6,7 @@
  *
  * What it keeps out of the rest of the service: changes run one at a time (`transact`, a lock), so the desk decides on
  * the entries as they are and nothing writes in between; `changes` says when to read again, whoever changed what;
- * attachments a failed change stored go with it; and nothing is read outside where it may be (an attachment outside
+ * an upload that fails leaves nothing; and nothing is read outside where it may be (an attachment outside
  * `attachments/`; a file outside an entry's directory can't be named: a `RelativePath` doesn't climb out).
  */
 import * as Context from "effect/Context";
@@ -37,11 +37,6 @@ export interface Content {
 export interface Transaction {
 	readonly write: (entry: Entry) => Effect.Effect<void>;
 	readonly remove: (id: EntryId) => Effect.Effect<void>;
-	/**
-	 * Stores an attachment's bytes; returns its path below the store, `attachments/<uuid>.<ext>`. If the change fails,
-	 * it goes again: a failed change leaves no attachments behind.
-	 */
-	readonly attach: (name: string, data: Uint8Array) => Effect.Effect<RelativePath>;
 	/** Deletes attachments by their path below the store; missing ones are fine. */
 	readonly detach: (files: Iterable<RelativePath>) => Effect.Effect<void>;
 }
@@ -58,8 +53,11 @@ export class Backend extends Context.Service<
 		readonly load: Effect.Effect<Entries>;
 		readonly write: (entry: Entry) => Effect.Effect<void>;
 		readonly remove: (id: EntryId) => Effect.Effect<void>;
-		/** Stores an attachment at `file`, its path below the store (`attachments/<uuid>.<ext>`). */
-		readonly attach: (file: RelativePath, data: Uint8Array) => Effect.Effect<void>;
+		/**
+		 * Stores an attachment at `file`, its path below the store (`attachments/<uuid>.<ext>`), as its bytes come; fails
+		 * as `data` does, leaving what came of it (`upload` removes it).
+		 */
+		readonly attach: <E>(file: RelativePath, data: Stream.Stream<Uint8Array, E>) => Effect.Effect<void, E>;
 		readonly detach: (files: Iterable<RelativePath>) => Effect.Effect<void>;
 		/** An attachment by its path below the store (already checked to be in `attachments/`); none when it's missing. */
 		readonly attachment: (file: RelativePath) => Effect.Effect<Option.Option<Content>>;
@@ -101,6 +99,14 @@ export class Storage extends Context.Service<
 		readonly transact: <A, E>(
 			change: (entries: Entries, store: Transaction) => Effect.Effect<A, E>,
 		) => Effect.Effect<A, E>;
+		/**
+		 * Stores a file the user sends, as its bytes come (never whole in memory), outside any change: a big one doesn't
+		 * hold the desk up. Returns its path below the store, `attachments/<uuid>.<ext>`. Fails as `data` does, or is
+		 * interrupted, leaving nothing. Until an entry links it, it's the uploader's to `discard`.
+		 */
+		readonly upload: <E>(name: string, data: Stream.Stream<Uint8Array, E>) => Effect.Effect<RelativePath, E>;
+		/** Deletes uploads no entry links (a refused reply's); missing ones are fine. */
+		readonly discard: (files: Iterable<RelativePath>) => Effect.Effect<void>;
 		/** Something may have changed: read again. Once at the start, then after every transaction and every outside edit. */
 		readonly changes: Stream.Stream<void>;
 		/**
@@ -141,19 +147,16 @@ export const make = Effect.fn("Storage.make")(function* () {
 	const lock = yield* Semaphore.make(1);
 	const transacted = yield* PubSub.unbounded<void>();
 
-	/** The transaction's handle: what it attached is kept, to go again if the change fails. */
-	const handle = (attached: Ref.Ref<ReadonlyArray<RelativePath>>): Transaction => ({
-		write: backend.write,
-		remove: backend.remove,
-		attach: (name, data) => {
-			const extension = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1]?.toLowerCase() ?? "bin";
-			const file = RelativePath.make(`attachments/${newId()}.${extension}`);
-			return backend
-				.attach(file, data)
-				.pipe(Effect.andThen(Ref.update(attached, (files) => [...files, file])), Effect.as(file));
-		},
-		detach: backend.detach,
-	});
+	const transaction: Transaction = { write: backend.write, remove: backend.remove, detach: backend.detach };
+
+	const upload = <E>(name: string, data: Stream.Stream<Uint8Array, E>) => {
+		const extension = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1]?.toLowerCase() ?? "bin";
+		const file = RelativePath.make(`attachments/${newId()}.${extension}`);
+		return backend.attach(file, data).pipe(
+			Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : backend.detach([file]))),
+			Effect.as(file),
+		);
+	};
 
 	/** Only what's directly in `attachments/`. */
 	const attachment = (file: RelativePath) => {
@@ -190,15 +193,7 @@ export const make = Effect.fn("Storage.make")(function* () {
 		entries: load,
 		transact: (change) =>
 			lock
-				.withPermits(1)(
-					Effect.gen(function* () {
-						const attached = yield* Ref.make<ReadonlyArray<RelativePath>>([]);
-						const all = yield* load;
-						return yield* change(all, handle(attached)).pipe(
-							Effect.onError(() => Effect.flatMap(Ref.get(attached), backend.detach)),
-						);
-					}),
-				)
+				.withPermits(1)(Effect.flatMap(load, (all) => change(all, transaction)))
 				.pipe(Effect.ensuring(PubSub.publish(transacted, undefined))),
 		// Subscribed before the first signal, so a transaction right after it is never missed.
 		changes: Stream.unwrap(
@@ -209,6 +204,8 @@ export const make = Effect.fn("Storage.make")(function* () {
 				),
 			),
 		),
+		upload,
+		discard: backend.detach,
 		attachment,
 		attachmentUrl: backend.attachmentUrl,
 		file: (directory, below) => backend.file(AbsolutePath.make(path.join(directory, below))),

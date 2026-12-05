@@ -195,37 +195,26 @@ for (const [name, open] of implementations) {
 			});
 		});
 
-		test("attachments: stored below attachments/, read back, deleted; a failed transaction leaves none; nothing outside attachments/", async () => {
+		test("uploads: streamed below attachments/, read back, discarded; nothing outside attachments/", async () => {
 			const fixture = await open({});
 			const result = await run(
 				fixture,
 				Storage.use((storage) =>
 					Effect.gen(function* () {
-						const bytes = new TextEncoder().encode("PNGDATA");
-						const file = yield* storage.transact((_, store) => store.attach("Shot.PNG", bytes));
+						const chunks = ["PNG", "DA", "TA"].map((chunk) => new TextEncoder().encode(chunk));
+						const file = yield* storage.upload("Shot.PNG", Stream.fromIterable(chunks));
 						const stored = yield* text(yield* storage.attachment(file));
-						const failed = yield* Ref.make(R(""));
-						yield* Effect.exit(
-							storage.transact((_, store) =>
-								Effect.andThen(
-									Effect.tap(store.attach("b.gif", bytes), (other) => Ref.set(failed, other)),
-									Effect.die("disk full"),
-								),
-							),
-						);
-						const afterFailure = yield* storage.attachment(yield* Ref.get(failed));
 						const outside = yield* Effect.forEach(
 							["attachments/../service.json", "service.json", "attachments"],
 							(path) => Effect.map(storage.attachment(R(path)), Option.isSome),
 						);
-						yield* storage.transact((_, store) => store.detach([file, R("attachments/missing.png")]));
-						return { file, stored, afterFailure, outside, deleted: yield* storage.attachment(file) };
+						yield* storage.discard([file, R("attachments/missing.png")]);
+						return { file, stored, outside, deleted: yield* storage.attachment(file) };
 					}),
 				),
 			);
 			expect(result.file).toMatch(/^attachments\/[0-9a-f-]{36}\.png$/);
 			expect(result.stored).toBe("PNGDATA");
-			expect(Option.isNone(result.afterFailure)).toBe(true);
 			expect(result.outside).toEqual([false, false, false]);
 			// Above the store can't even be asked for: not a path below it.
 			expect(isRelative(`../${result.file}`)).toBe(false);
@@ -313,12 +302,23 @@ describe("on files only", () => {
 		expect(result.registered).toMatchObject({ pid: process.pid, url: "http://127.0.0.1:1/" });
 	}, 10_000);
 
+	test("an upload cut off part way leaves no file", async () => {
+		const root = await temp();
+		const exit = await Effect.runPromiseExit(
+			Storage.use((storage) =>
+				storage.upload("clip.mp4", Stream.concat(Stream.make(new Uint8Array(1024)), Stream.fail("cut off"))),
+			).pipe(Effect.provide(onDisk(root))),
+		);
+		expect(Exit.isFailure(exit)).toBe(true);
+		expect(await readdir(join(root, "attachments"))).toEqual([]);
+	});
+
 	test("an attachment's URL for the session is its file below the store", async () => {
 		const root = await temp();
 		const [file, url] = await Effect.runPromise(
 			Storage.use((storage) =>
 				Effect.gen(function* () {
-					const file = yield* storage.transact((_, store) => store.attach("a.png", new Uint8Array([1])));
+					const file = yield* storage.upload("a.png", Stream.make(new Uint8Array([1])));
 					return [file, yield* storage.attachmentUrl(file)] as const;
 				}),
 			).pipe(Effect.provide(onDisk(root))),

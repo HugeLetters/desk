@@ -5,9 +5,11 @@ import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
-import { DeskApi } from "../src/api/api";
-import { rpcPath } from "../src/api/routes";
+import { DeskApi, Replied, Reply } from "../src/api/api";
+import { replyPath, rpcPath } from "../src/api/routes";
+import { Refusal } from "../src/model/errors";
 
 export const runtime = ManagedRuntime.make(
 	RpcClient.layerProtocolSocket().pipe(
@@ -37,3 +39,20 @@ export const letIn = Effect.promise(() =>
 		() => true,
 	),
 );
+
+/**
+ * Sends the user's drafts and the files they reference: one multipart POST (`api.ts`'s `Reply`), the files straight
+ * from the browser's storage, never read into memory here, so any size goes. Rejects with the desk's refusal.
+ */
+export async function reply(
+	payload: Reply,
+	files: ReadonlyArray<{ readonly id: string; readonly name: string; readonly blob: Blob }>,
+): Promise<number> {
+	const form = new FormData();
+	form.append("reply", JSON.stringify(Schema.encodeSync(Reply)(payload)));
+	for (const file of files) form.append(file.id, file.blob, file.name);
+	const response = await fetch(replyPath, { method: "POST", body: form });
+	if (response.status === 409) throw Schema.decodeUnknownSync(Refusal)(await response.json());
+	if (!response.ok) throw new Error(`The desk didn't take it: ${response.status} ${await response.text()}`);
+	return Schema.decodeUnknownSync(Replied)(await response.json()).count;
+}

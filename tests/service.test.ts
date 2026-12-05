@@ -136,8 +136,8 @@ describe("entries", () => {
 			"the agents' own question; the user answers it",
 		);
 		// The user answers, then asks back: a question of the user's, below it.
-		await service.rpc((client) => client.submit({ drafts: [{ entry: asked.id, text: "Answer." }] }));
-		await service.rpc((client) => client.submit({ drafts: [{ entry: asked.id, text: "And yours?" }] }));
+		await service.reply([{ entry: asked.id, text: "Answer." }]);
+		await service.reply([{ entry: asked.id, text: "And yours?" }]);
 		await eventually(() => server.admitted.length === 2);
 		const theirs = present((await view("ses_a")).entries.find((entry) => entry.asker === "user"));
 		await eventually(async () => (await read(theirs.id)).pending === null);
@@ -169,14 +169,10 @@ describe("delivery", () => {
 			by: { session: S("ses_b"), directory: D("/w") },
 			question: question("B?"),
 		});
-		await service.rpc((client) =>
-			client.submit({
-				drafts: [
-					{ entry: a.id, text: "yes" },
-					{ entry: b.id, text: "no" },
-				],
-			}),
-		);
+		await service.reply([
+			{ entry: a.id, text: "yes" },
+			{ entry: b.id, text: "no" },
+		]);
 		await eventually(() => fine.admitted.length === 1);
 		const message = present(present(await read(a.id)).pending).message;
 		await eventually(async () => (await view()).failures[message]?.cause.includes("Session is archived"));
@@ -198,7 +194,7 @@ describe("delivery", () => {
 			by: { session: S("ses_a"), directory: D("/work/b") },
 			question: question("A?"),
 		});
-		await service.rpc((client) => client.submit({ drafts: [{ entry: asked.id, text: "yes" }] }));
+		await service.reply([{ entry: asked.id, text: "yes" }]);
 		await eventually(() => own.admitted.length === 1);
 		expect(other.admitted).toEqual([]);
 	});
@@ -212,7 +208,7 @@ describe("delivery", () => {
 			question: question("A?"),
 		});
 		server.down = true;
-		await service.rpc((client) => client.submit({ drafts: [{ entry: asked.id, text: "yes" }] }));
+		await service.reply([{ entry: asked.id, text: "yes" }]);
 		const message = present(present(await read(asked.id)).pending).message;
 		await eventually(async () => (await view()).failures[message]?.cause.includes("didn't answer"));
 		server.down = false;
@@ -236,15 +232,11 @@ describe("delivery", () => {
 			by: { session: S("ses_b"), directory: D("/work/phantom") },
 			question: question("B?"),
 		});
-		const sent = await service.rpc((client) =>
-			client.submit({
-				drafts: [
-					{ entry: a.id, text: "yes" },
-					{ entry: a2.id, text: "also" },
-					{ entry: b.id, text: "no" },
-				],
-			}),
-		);
+		const sent = await service.reply([
+			{ entry: a.id, text: "yes" },
+			{ entry: a2.id, text: "also" },
+			{ entry: b.id, text: "no" },
+		]);
 		expect(sent).toBe(3);
 		await eventually(() => server.admitted.length === 2);
 		const [toA, toB] = [
@@ -270,7 +262,7 @@ describe("delivery", () => {
 			by: { session: S("ses_gone"), directory: D("/w") },
 			question: question("Gone?"),
 		});
-		await service.rpc((client) => client.send({ entry: asked.id, text: "Too late" }));
+		await service.reply([{ entry: asked.id, text: "Too late" }], "steer");
 		await expect(plugin.request("resolve", { by: agent("ses_gone"), id: asked.id })).rejects.toThrow(
 			"hasn't reached the session yet",
 		);
@@ -294,7 +286,7 @@ describe("delivery", () => {
 			by: { session: S("ses_a"), directory: D("/w") },
 			question: question("Later?"),
 		});
-		await service.rpc((client) => client.send({ entry: asked.id, text: "now" }));
+		await service.reply([{ entry: asked.id, text: "now" }], "steer");
 		await Bun.sleep(200);
 		const pending = await read(asked.id);
 		expect(pending).toMatchObject({ status: "answered", pending: { delivery: "steer" } });
@@ -344,7 +336,7 @@ describe("delivery", () => {
 		});
 		await plugin.request("modes", { sessions: [] });
 		await eventually(async () => (await view("ses_a")).deskMode.length === 0);
-		await service.rpc((client) => client.send({ entry: asked.id, text: "later" }));
+		await service.reply([{ entry: asked.id, text: "later" }], "steer");
 		await Bun.sleep(200);
 		expect(server.calls).toHaveLength(0);
 		expect((await read(asked.id))?.pending).not.toBeNull();
@@ -364,7 +356,7 @@ describe("delivery", () => {
 			by: { session: S("ses_a"), directory: D("/w") },
 			question: question("Once?"),
 		});
-		await service.rpc((client) => client.submit({ drafts: [{ entry: asked.id, text: "once" }] }));
+		await service.reply([{ entry: asked.id, text: "once" }]);
 		await eventually(async () => (await read(asked.id))?.pending === null);
 		expect(server.calls.length).toBeGreaterThanOrEqual(2);
 		expect(new Set(server.calls.map((call) => call.id)).size).toBe(1);
@@ -375,7 +367,7 @@ describe("delivery", () => {
 		const asked = await service
 			.plugin()
 			.request("ask", { by: { session: S("ses_a"), directory: D("/w") }, question: question("Restart?") });
-		await service.rpc((client) => client.submit({ drafts: [{ entry: asked.id, text: "kept" }] }));
+		await service.reply([{ entry: asked.id, text: "kept" }]);
 		const message = await eventually(async () => (await read(asked.id))?.pending?.message);
 		await service.close(false);
 		service = await startService({ store: service.store });
@@ -394,10 +386,8 @@ describe("delivery", () => {
 			by: { session: S("ses_a"), directory: D("/w") },
 			question: question("Agents'"),
 		});
-		await service.rpc((client) => client.submit({ drafts: [{ entry: asked.id, text: "Answer." }] }));
-		await service.rpc((client) =>
-			client.submit({ drafts: [{ entry: asked.id, text: "A question back?\n\nDetails." }] }),
-		);
+		await service.reply([{ entry: asked.id, text: "Answer." }]);
+		await service.reply([{ entry: asked.id, text: "A question back?\n\nDetails." }]);
 		await eventually(() => server.admitted.length === 2);
 		const followUp = present((await view("ses_a")).entries.find((entry) => entry.asker === "user"));
 		expect(followUp).toMatchObject({
@@ -424,7 +414,7 @@ describe("delivery", () => {
 		const root = await plugin.request("ask", { by: asker, question: question("Root") });
 		const answered = await plugin.request("ask", { by: asker, question: question("Answered", { parent: root.id }) });
 		const open = await plugin.request("ask", { by: asker, question: question("Open", { parent: answered.id }) });
-		await service.rpc((client) => client.submit({ drafts: [{ entry: answered.id, text: "Yes." }] }));
+		await service.reply([{ entry: answered.id, text: "Yes." }]);
 		await eventually(async () => (await read(answered.id))?.pending === null);
 		await expect(service.rpc((client) => client.resolve({ by: user, id: root.id }))).rejects.toMatchObject({
 			_tag: "OpenBelow",
@@ -432,7 +422,7 @@ describe("delivery", () => {
 		});
 		expect(await read(answered.id)).toMatchObject({ status: "answered" });
 		await expect(plugin.request("resolve", { by: agent("ses_a"), id: answered.id })).rejects.toThrow(open.id);
-		await service.rpc((client) => client.submit({ drafts: [{ entry: open.id, text: "Also yes." }] }));
+		await service.reply([{ entry: open.id, text: "Also yes." }]);
 		await eventually(async () => (await read(open.id))?.pending === null);
 		await expect(plugin.request("resolve", { by: agent("ses_a"), id: root.id })).rejects.toThrow("open below it");
 		await service.rpc((client) => client.resolve({ by: user, id: root.id }));
@@ -455,7 +445,7 @@ describe("delivery", () => {
 		expect(await read(q2.id)).toMatchObject({ status: "resolved", untold: true, pending: null });
 		expect(await view("ses_a").then((desk) => desk.entries.map((entry) => entry.id))).toContain(q2.id);
 
-		await service.rpc((client) => client.submit({ drafts: [{ entry: q1.id, text: "bla" }] }));
+		await service.reply([{ entry: q1.id, text: "bla" }]);
 		await eventually(() => server.admitted.length === 1);
 		const text = present(server.admitted[0]).text;
 		expect(text).toContain(`## ${q1.id} Answered: One\n\nbla`);
@@ -478,7 +468,7 @@ describe("delivery", () => {
 		await plugin.request("ask", { by: asker, question: question("Open") });
 		await service.rpc((client) => client.resolve({ by: user, id: done.id }));
 
-		await service.rpc((client) => client.submit({ drafts: [{ entry: done.id, text: "No wait, actually…" }] }));
+		await service.reply([{ entry: done.id, text: "No wait, actually…" }]);
 		const below = present((await view("ses_a")).entries.find((entry) => entry.parent === done.id));
 		expect(below).toMatchObject({ asker: "user", status: "open", question: "No wait, actually…" });
 		expect(await read(done.id)).toMatchObject({ status: "resolved" });
@@ -523,6 +513,19 @@ describe("delivery", () => {
 		expect(await entryFiles()).toEqual([]);
 	});
 
+	test("a refused reply comes back as the desk's refusal (409), and the files sent with it aren't kept", async () => {
+		const gone = E(crypto.randomUUID());
+		const local = crypto.randomUUID();
+		await expect(
+			service.reply([{ entry: gone, text: `![a](attachment:${local})` }], "queue", [
+				{ id: local, name: "a.png", data: new Blob(["AAAA"]) },
+			]),
+		).rejects.toMatchObject({ _tag: "NoSuchEntry", id: gone });
+		expect(await readdir(join(service.store, "attachments")).catch(() => [])).toEqual([]);
+		// Not a reply at all: refused before anything is stored.
+		expect((await service.fetch("reply", { method: "POST", body: new FormData() })).status).toBe(400);
+	});
+
 	test("attachments: stored under the store, linked as /attachments/…, passed to the session, served to the page", async () => {
 		const server = service.fake.server("http://opencode-1");
 		server.session({ id: S("ses_a") });
@@ -532,17 +535,9 @@ describe("delivery", () => {
 		const local = crypto.randomUUID();
 		// Bigger than both 16 MiB defaults (Bun's WebSocket message, Effect RPC's buffer) once base64: a video's size.
 		const data = new Uint8Array(20 * 1024 * 1024).fill(7);
-		await service.rpc((client) =>
-			client.submit({
-				drafts: [
-					{
-						entry: asked.id,
-						text: `Here: ![shot](attachment:${local})`,
-						files: [{ id: local, name: "shot.png", data }],
-					},
-				],
-			}),
-		);
+		await service.reply([{ entry: asked.id, text: `Here: ![shot](attachment:${local})` }], "queue", [
+			{ id: local, name: "shot.png", data: new Blob([data]) },
+		]);
 		await eventually(() => server.admitted.length === 1);
 		const answer = present(present(await read(asked.id)).answer);
 		const file = present(present(/\/(attachments\/[0-9a-f-]{36}\.png)/.exec(answer))[1]);
@@ -664,7 +659,7 @@ describe("desks", () => {
 			by: { session: S("ses_old"), directory: D("/w") },
 			question: question("Old?"),
 		});
-		await service.rpc((client) => client.submit({ drafts: [{ entry: old.id, text: "The answer" }] }));
+		await service.reply([{ entry: old.id, text: "The answer" }]);
 		expect(await plugin.request("claim", { by: agent("ses_new"), from: S("ses_old") })).toBe(1);
 		expect((await read(old.id)).session).toBe(S("ses_new"));
 		// Delivered to the claimer now: it's in desk mode in this OpenCode.
@@ -780,7 +775,7 @@ describe("the page server", () => {
 			expect(await files.text()).toBe("this entry has no folder");
 
 			// A write (the user's answer) puts the directory back as it was.
-			await service.rpc((client) => client.submit({ drafts: [{ entry: asked.id, text: "Here." }] }));
+			await service.reply([{ entry: asked.id, text: "Here." }]);
 			expect(await read(asked.id)).toMatchObject({ answer: "Here.", directory: null, directoryText: "relative/dir" });
 			expect(await readFile(file, "utf8")).toContain('directory: "relative/dir"\n');
 			await service.plugin().request("list", { session: S("ses_a") });
