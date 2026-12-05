@@ -194,7 +194,14 @@ export const layer = (outdated?: Effect.Effect<boolean, never, FileSystem.FileSy
  */
 export const server = (port: Port | 0) =>
 	Layer.effectContext(
-		Layer.build(BunHttpServer.layer({ port, hostname: host, gracefulShutdownTimeout: "1 second" })).pipe(
+		Layer.build(
+			BunHttpServer.layer({
+				port,
+				hostname: host,
+				gracefulShutdownTimeout: "1 second",
+				websocket: { maxPayloadLength: Rpc.maxMessage },
+			}),
+		).pipe(
 			// Bun throws it as it starts to listen.
 			Effect.catchDefect((defect) =>
 				Predicate.hasProperty(defect, "code") && defect.code === "EADDRINUSE"

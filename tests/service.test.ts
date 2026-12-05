@@ -530,7 +530,8 @@ describe("delivery", () => {
 			.plugin(server)
 			.request("ask", { by: { session: S("ses_a"), directory: D("/w") }, question: question("Picture?") });
 		const local = crypto.randomUUID();
-		const data = new TextEncoder().encode("PNGDATA");
+		// Bigger than both 16 MiB defaults (Bun's WebSocket message, Effect RPC's buffer) once base64: a video's size.
+		const data = new Uint8Array(20 * 1024 * 1024).fill(7);
 		await service.rpc((client) =>
 			client.submit({
 				drafts: [
@@ -548,7 +549,7 @@ describe("delivery", () => {
 		expect(present(server.admitted[0]).files.map(({ uri, name }) => ({ uri: uri.href, name }))).toEqual([
 			{ uri: `file://${service.store}/${file}`, name: "shot" },
 		]);
-		expect(await (await service.fetch(`${file}`)).text()).toBe("PNGDATA");
+		expect((await (await service.fetch(`${file}`)).arrayBuffer()).byteLength).toBe(data.length);
 	});
 });
 
