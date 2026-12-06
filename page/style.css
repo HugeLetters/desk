@@ -422,6 +422,16 @@ input:focus {
 .md {
 	overflow-wrap: anywhere;
 }
+/* A render getting its media ready, laid out at the shown one's width but out of sight. */
+.md-frame {
+	position: relative;
+}
+.md.staging {
+	position: absolute;
+	inset: 0 0 auto 0;
+	visibility: hidden;
+	pointer-events: none;
+}
 .md :first-child {
 	margin-top: 0;
 }
