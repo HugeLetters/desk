@@ -59,6 +59,15 @@ test("the file has a YAML header; the id is the file name", () => {
 	expect<unknown>(shortId(id)).toBe("00a7a7");
 });
 
+test("labels YAML would misread are quoted, and read back as written; a header that isn't YAML is no entry, not a defect", () => {
+	const odd = { ...entry, labels: ["wallpapers", "#5", "a: b", "[x]", "pr-12"] };
+	expect<unknown>(serialize(odd)).toContain(`labels: [wallpapers, "#5", "a: b", "[x]", pr-12]`);
+	expect<unknown>(parse(id, serialize(odd))).toEqual(Option.some(odd));
+	// As a version that didn't quote labels wrote it.
+	const unquoted = serialize(entry).replace("labels: [design, icons]", "labels: [wallpapers, #5]");
+	expect<unknown>(parse(id, unquoted)).toEqual(Option.none());
+});
+
 test("text still pending is in the header as its message (`outbox`) and delivery", () => {
 	const pending = { ...entry, pending: { message: M("msg_01JX"), delivery: "steer" as const } };
 	expect<unknown>(serialize(pending)).toContain(

@@ -302,6 +302,12 @@ export function idOf(name: string): EntryId | undefined {
 	return id === undefined ? undefined : Option.getOrUndefined(decodeId(id));
 }
 
+/**
+ * A label as YAML: as written when it reads back as itself, quoted otherwise. Unquoted, `#5` began a comment, and the
+ * entry's file no longer parsed.
+ */
+const label = (text: string) => (/^[A-Za-z0-9][\w./-]*$/.test(text) ? text : JSON.stringify(text));
+
 export function serialize(entry: Entry): string {
 	const header = [
 		`parent: ${entry.parent ?? ""}`.trimEnd(),
@@ -309,7 +315,7 @@ export function serialize(entry: Entry): string {
 		`status: ${entry.status}`,
 		`session: ${entry.session}`,
 		`directory: ${JSON.stringify(entry.directoryText)}`,
-		`labels: [${entry.labels.join(", ")}]`,
+		`labels: [${entry.labels.map(label).join(", ")}]`,
 		...(entry.priority === "normal" ? [] : [`priority: ${entry.priority}`]),
 		`created: "${entry.created}"`,
 		...(entry.untold ? ["untold: true"] : []),
@@ -325,7 +331,15 @@ export function parse(id: EntryId, text: string): Option.Option<Entry> {
 
 	const [, head, title, body] = match as unknown as [string, string, string, string];
 	const [question, answer] = body.split(answerMarker);
-	return Option.map(decodeHeader(Bun.YAML.parse(head)), ({ outbox, delivery, directory, ...header }) => ({
+	// A header that isn't YAML (written by hand, or by a version that didn't quote a label) is an unreadable entry, not a
+	// defect: thrown, it failed every view of the store.
+	let yaml: unknown;
+	try {
+		yaml = Bun.YAML.parse(head);
+	} catch {
+		return Option.none();
+	}
+	return Option.map(decodeHeader(yaml), ({ outbox, delivery, directory, ...header }) => ({
 		...header,
 		directory: Option.getOrNull(decodeDirectory(directory)),
 		directoryText: directory,
