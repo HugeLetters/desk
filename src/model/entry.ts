@@ -303,10 +303,11 @@ export function idOf(name: string): EntryId | undefined {
 }
 
 /**
- * A label as YAML: as written when it reads back as itself, quoted otherwise. Unquoted, `#5` began a comment, and the
- * entry's file no longer parsed.
+ * A label as YAML: as written when it reads back as itself, a word, quoted otherwise. Unquoted, `#5` began a comment
+ * and `358` read as a number, and the entry's file no longer parsed.
  */
-const label = (text: string) => (/^[A-Za-z0-9][\w./-]*$/.test(text) ? text : JSON.stringify(text));
+const label = (text: string) =>
+	/^[A-Za-z][\w./-]*$/.test(text) && !/^(true|false|null|yes|no|on|off|y|n)$/i.test(text) ? text : JSON.stringify(text);
 
 export function serialize(entry: Entry): string {
 	const header = [
@@ -339,6 +340,14 @@ export function parse(id: EntryId, text: string): Option.Option<Entry> {
 	} catch {
 		return Option.none();
 	}
+	// Labels written unquoted by a version before `label`'s quoting: a number among them (`358`) is its text.
+	if (typeof yaml === "object" && yaml !== null && Array.isArray((yaml as { labels?: unknown }).labels))
+		yaml = {
+			...yaml,
+			labels: (yaml as { labels: Array<unknown> }).labels.map((each) =>
+				typeof each === "number" ? String(each) : each,
+			),
+		};
 	return Option.map(decodeHeader(yaml), ({ outbox, delivery, directory, ...header }) => ({
 		...header,
 		directory: Option.getOrNull(decodeDirectory(directory)),

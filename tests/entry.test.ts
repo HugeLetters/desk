@@ -60,12 +60,15 @@ test("the file has a YAML header; the id is the file name", () => {
 });
 
 test("labels YAML would misread are quoted, and read back as written; a header that isn't YAML is no entry, not a defect", () => {
-	const odd = { ...entry, labels: ["wallpapers", "#5", "a: b", "[x]", "pr-12"] };
-	expect<unknown>(serialize(odd)).toContain(`labels: [wallpapers, "#5", "a: b", "[x]", pr-12]`);
+	const odd = { ...entry, labels: ["wallpapers", "#5", "a: b", "[x]", "pr-12", "358", "true", "1.5"] };
+	expect<unknown>(serialize(odd)).toContain(`labels: [wallpapers, "#5", "a: b", "[x]", pr-12, "358", "true", "1.5"]`);
 	expect<unknown>(parse(id, serialize(odd))).toEqual(Option.some(odd));
 	// As a version that didn't quote labels wrote it.
 	const unquoted = serialize(entry).replace("labels: [design, icons]", "labels: [wallpapers, #5]");
 	expect<unknown>(parse(id, unquoted)).toEqual(Option.none());
+	// A number written unquoted by such a version is read as its text.
+	const number = serialize(entry).replace("labels: [design, icons]", "labels: [bug, 358]");
+	expect<unknown>(parse(id, number)).toEqual(Option.some({ ...entry, labels: ["bug", "358"] }));
 });
 
 test("text still pending is in the header as its message (`outbox`) and delivery", () => {
