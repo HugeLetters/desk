@@ -193,6 +193,7 @@ test("a desk's badge out of the service's view: its page and counts, none waitin
 		desks: [{ session: "ses_a", title: "Phantom", folder: "phantom", known: true, waiting: 2, critical: 1 }],
 		deskMode: ["ses_a"],
 		failures: {},
+		unreadable: [],
 	};
 	const seen = { url: page(1), token, view };
 	expect(Badge.fromView(seen, S("ses_a"))).toEqual({

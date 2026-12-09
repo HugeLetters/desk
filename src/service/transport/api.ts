@@ -16,7 +16,7 @@ import * as Stream from "effect/Stream";
 import { party, type Replied, Reply, View } from "../../api/api";
 import type { DeskGroup } from "../../api/http-api";
 import { deskPath, entryPath, link, serviceUrl } from "../../api/routes";
-import { type Entry, SessionID, waitingFor } from "../../model/entry";
+import { type Entry, SessionID, type Unreadable, waitingFor } from "../../model/entry";
 import { DeskInUse, type Refusal } from "../../model/errors";
 import type { RelativePath } from "../../model/paths";
 import { Failures } from "../delivery/delivery";
@@ -87,7 +87,11 @@ export class Api extends Context.Service<
 				const storage = yield* Storage;
 
 				/** `session`'s desk: `session` is a top-level session's id (the page's URL). */
-				const view = Effect.fn("view")(function* (session: string | undefined, entries: ReadonlyArray<Entry>) {
+				const view = Effect.fn("view")(function* (
+					session: string | undefined,
+					entries: ReadonlyArray<Entry>,
+					unreadable: ReadonlyArray<Unreadable>,
+				) {
 					const bySession = Arr.groupBy(entries, (entry): string => entry.session);
 					const name = (id: string, mine: ReadonlyArray<Entry>) =>
 						Effect.map(
@@ -117,6 +121,7 @@ export class Api extends Context.Service<
 						desks: desks.sort((a, b) => a.title.localeCompare(b.title) || a.folder.localeCompare(b.folder)),
 						deskMode,
 						failures: Object.fromEntries(yield* failures.current),
+						unreadable,
 					};
 					if (session === undefined) return { desk: null, entries: [], ...all } satisfies View;
 
@@ -160,7 +165,9 @@ export class Api extends Context.Service<
 							{ concurrency: "unbounded" },
 						).pipe(
 							Stream.debounce("10 millis"),
-							Stream.mapEffect(() => Effect.flatMap(desk.entries, (entries) => view(session, entries))),
+							Stream.mapEffect(() =>
+								Effect.flatMap(storage.scan, ({ entries, unreadable }) => view(session, entries, unreadable)),
+							),
 							// The desk is read again every few seconds anyway: send a view only when it differs.
 							Stream.changesWith(sameView),
 						),

@@ -8,9 +8,10 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import { protocol } from "../../api/protocol";
-import { type EntryId, parse, serialize } from "../../model/entry";
+import { type EntryId, read, serialize, type Unreadable } from "../../model/entry";
 import type { AbsolutePath, RelativePath } from "../../model/paths";
 import type { Info } from "./registration";
 import type { Backend } from "./storage";
@@ -47,11 +48,18 @@ export const memory = Effect.fn("Storage.memory")(function* (
 		new Map([...map].filter(([key]) => !gone.has(key)));
 
 	const backend: Backend["Service"] = {
-		load: Effect.map(Ref.get(entries), (all) =>
-			[...all]
-				.flatMap(([id, text]) => Option.toArray(parse(id, text)))
-				.sort((a, b) => a.created.localeCompare(b.created) || a.id.localeCompare(b.id)),
-		),
+		load: Effect.map(Ref.get(entries), (all) => {
+			const results = [...all].map(([id, text]) => [id, read(id, text)] as const);
+			return {
+				entries: results
+					.flatMap(([, result]) => Option.toArray(Result.getSuccess(result)))
+					.sort((a, b) => a.created.localeCompare(b.created) || a.id.localeCompare(b.id)),
+				unreadable: results.flatMap(
+					([id, result]): Array<Unreadable> =>
+						Result.isFailure(result) ? [{ file: `${id}.md`, reason: result.failure }] : [],
+				),
+			};
+		}),
 		write: (entry) => Ref.update(entries, (all) => new Map(all).set(entry.id, serialize(entry))),
 		remove: (id) => Ref.update(entries, (all) => without(all, new Set([id]))),
 		attach: (relative, data) =>

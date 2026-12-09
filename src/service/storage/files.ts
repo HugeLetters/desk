@@ -13,8 +13,9 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
-import { type EntryId, fileName, idOf, newId, parse, serialize } from "../../model/entry";
+import { type EntryId, fileName, idOf, newId, read, serialize, type Unreadable } from "../../model/entry";
 import { register } from "./registration";
 import type { Backend, Content } from "./storage";
 
@@ -56,18 +57,26 @@ export const files = Effect.fn("Storage.files")(function* (rescan: Duration.Inpu
 					const id = idOf(name);
 					return id === undefined ? [] : [id];
 				});
-				const read = yield* Effect.forEach(ids, (id) =>
+				const results = yield* Effect.forEach(ids, (id) =>
 					fs.readFileString(file(id)).pipe(
 						// Gone since the listing (removed meanwhile): not an entry anymore.
 						Effect.option,
-						Effect.map(Option.flatMap((text) => parse(id, text))),
+						Effect.map(Option.map((text) => [id, read(id, text)] as const)),
 					),
 				);
+				const scanned = results.flatMap((result) => Option.toArray(result));
 
 				// Same-millisecond entries in a fixed order, whatever order the directory lists them in.
-				return read
-					.flatMap((entry) => (Option.isSome(entry) ? [entry.value] : []))
+				const entries = scanned
+					.flatMap(([, result]) => Result.getSuccess(result).pipe(Option.toArray))
 					.sort((a, b) => a.created.localeCompare(b.created) || a.id.localeCompare(b.id));
+				const unreadable = scanned
+					.flatMap(
+						([id, result]): Array<Unreadable> =>
+							Result.isFailure(result) ? [{ file: file(id), reason: result.failure }] : [],
+					)
+					.sort((a, b) => a.file.localeCompare(b.file));
+				return { entries, unreadable };
 			}),
 		),
 		write: (entry) => {

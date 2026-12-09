@@ -19,7 +19,8 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { type Entry, type EntryId, newId } from "../../model/entry";
+import { type Entry, type EntryId, newId, type Unreadable, unreadable } from "../../model/entry";
+import { Unwritable } from "../../model/errors";
 import { AbsolutePath, RelativePath } from "../../model/paths";
 import { files } from "./files";
 import { memory } from "./memory";
@@ -33,9 +34,16 @@ export interface Content {
 	readonly modified: number;
 }
 
+/** What a read of the store finds: the entries, by `created` then id, and the files that aren't readable as entries. */
+export interface Scan {
+	readonly entries: Entries;
+	readonly unreadable: ReadonlyArray<Unreadable>;
+}
+
 /** What a change may do to the store, within `transact`. */
 export interface Transaction {
-	readonly write: (entry: Entry) => Effect.Effect<void>;
+	/** Refused as `Unwritable`, writing nothing, when the entry wouldn't read back from its file. */
+	readonly write: (entry: Entry) => Effect.Effect<void, Unwritable>;
 	readonly remove: (id: EntryId) => Effect.Effect<void>;
 	/** Deletes attachments by their path below the store; missing ones are fine. */
 	readonly detach: (files: Iterable<RelativePath>) => Effect.Effect<void>;
@@ -49,8 +57,8 @@ export interface Transaction {
 export class Backend extends Context.Service<
 	Backend,
 	{
-		/** Every entry, by `created` then id; unparseable ones are skipped. */
-		readonly load: Effect.Effect<Entries>;
+		/** Every entry, by `created` then id, and the files that aren't entries' (`file`: where they are). */
+		readonly load: Effect.Effect<Scan>;
 		readonly write: (entry: Entry) => Effect.Effect<void>;
 		readonly remove: (id: EntryId) => Effect.Effect<void>;
 		/**
@@ -92,6 +100,8 @@ export class Storage extends Context.Service<
 	{
 		/** Every entry now, by `created` then id. */
 		readonly entries: Effect.Effect<Entries>;
+		/** Every entry now, and the files that can't be read as entries (each logged once, when it newly can't be). */
+		readonly scan: Effect.Effect<Scan>;
 		/**
 		 * One change: `change` gets the entries as they are and decides, writing through the transaction. Changes run one
 		 * at a time, and `changes` fires after each, whether it succeeded or not.
@@ -147,7 +157,12 @@ export const make = Effect.fn("Storage.make")(function* () {
 	const lock = yield* Semaphore.make(1);
 	const transacted = yield* PubSub.unbounded<void>();
 
-	const transaction: Transaction = { write: backend.write, remove: backend.remove, detach: backend.detach };
+	/** Nothing is written that wouldn't read back: the entry would be on disk and never shown. */
+	const write = (entry: Entry) => {
+		const why = unreadable(entry);
+		return why === undefined ? backend.write(entry) : Effect.fail(new Unwritable({ id: entry.id, why }));
+	};
+	const transaction: Transaction = { write, remove: backend.remove, detach: backend.detach };
 
 	const upload = <E>(name: string, data: Stream.Stream<Uint8Array, E>) => {
 		const extension = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1]?.toLowerCase() ?? "bin";
@@ -166,9 +181,23 @@ export const make = Effect.fn("Storage.make")(function* () {
 
 	const unusable = yield* Ref.make<ReadonlySet<EntryId>>(new Set());
 
+	/** The unreadable files as last logged, file → reason: a file is logged when it newly can't be read, or why changes. */
+	const logged = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
+
+	/** Logs what newly can't be read; a file that's readable again is forgotten, so it's logged again if it breaks again. */
+	const report = (files: ReadonlyArray<Unreadable>) =>
+		Effect.flatMap(Ref.getAndSet(logged, new Map(files.map(({ file, reason }) => [file, reason]))), (before) =>
+			Effect.forEach(
+				files.filter(({ file, reason }) => before.get(file) !== reason),
+				({ file, reason }) => Effect.logWarning(`desk: ${file} can't be read as an entry: ${reason}`),
+				{ discard: true },
+			),
+		);
+
 	/** Every entry; the first time one is seen with a directory that isn't an absolute path, the log says so. */
-	const load = backend.load.pipe(
-		Effect.tap((entries) =>
+	const scan = backend.load.pipe(
+		Effect.tap(({ unreadable }) => report(unreadable)),
+		Effect.tap(({ entries }) =>
 			Effect.forEach(
 				entries.filter((entry) => entry.directory === null),
 				(entry) =>
@@ -188,9 +217,11 @@ export const make = Effect.fn("Storage.make")(function* () {
 			),
 		),
 	);
+	const load = Effect.map(scan, ({ entries }) => entries);
 
 	return Storage.of({
 		entries: load,
+		scan,
 		transact: (change) =>
 			lock
 				.withPermits(1)(Effect.flatMap(load, (all) => change(all, transaction)))

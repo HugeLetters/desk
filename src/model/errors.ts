@@ -36,6 +36,9 @@ export class NothingUndelivered extends Schema.TaggedError<NothingUndelivered>()
 	id: EntryId,
 }) {}
 
+/** The entry wouldn't read back from its file (`why`), so nothing was written: it would be on disk and never shown. */
+export class Unwritable extends Schema.TaggedError<Unwritable>()("Unwritable", { id: EntryId, why: Schema.String }) {}
+
 /** The entry is on another session's desk: a thread never spans two desks. */
 export class OtherDesk extends Schema.TaggedError<OtherDesk>()("OtherDesk", { id: EntryId }) {}
 /** No entries belong to that session: there's no desk to claim. */
@@ -58,6 +61,7 @@ export const Refusal = Schema.Union([
 	OtherDesk,
 	NoSuchDesk,
 	DeskInUse,
+	Unwritable,
 ]);
 export type Refusal = typeof Refusal.Type;
 

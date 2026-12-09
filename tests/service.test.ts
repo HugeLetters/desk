@@ -687,6 +687,32 @@ describe("desks", () => {
 		expect(all.desks).toEqual([{ session: "ses_a", title: "w", folder: "w", known: false, waiting: 1, critical: 0 }]);
 	});
 
+	test("a file that can't be read is in the view's unreadable, the readable entries still show", async () => {
+		const plugin = service.plugin();
+		const asked = await plugin.request("ask", {
+			by: { session: S("ses_a"), directory: D("/w") },
+			question: question("Readable"),
+		});
+		const broken = crypto.randomUUID();
+		await writeFile(join(service.store, `${broken}.md`), "---\nlabels: [a, #5]\n---\n\n# Broken\n");
+		await eventually(async () => (await view("ses_a")).unreadable.length === 1);
+		const seen = await view("ses_a");
+		expect(seen.entries.map((entry) => entry.id)).toEqual([asked.id]);
+		expect(seen.unreadable).toMatchObject([{ file: join(service.store, `${broken}.md`) }]);
+		expect(seen.unreadable[0]?.reason).toContain("header");
+		expect((await view()).unreadable).toHaveLength(1);
+	});
+
+	test("an agent's ask that wouldn't read back is refused, writing nothing", async () => {
+		await expect(
+			service.plugin().request("ask", {
+				by: { session: S("ses_a"), directory: D("/w") },
+				question: { title: "Two\nlines", body: "x" },
+			}),
+		).rejects.toThrow("wouldn't read back");
+		expect(await entryFiles()).toEqual([]);
+	});
+
 	test("a live view follows changes", async () => {
 		const plugin = service.plugin();
 		await plugin.request("ask", { by: { session: S("ses_a"), directory: D("/w") }, question: question("First") });

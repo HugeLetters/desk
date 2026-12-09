@@ -20,7 +20,7 @@
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
-import { Delivery, Entry, EntryId, MessageID, type Party, Priority, SessionID } from "../model/entry";
+import { Delivery, Entry, EntryId, MessageID, type Party, Priority, SessionID, Unreadable } from "../model/entry";
 import { DeliveryFailed } from "../model/errors";
 import { AbsolutePath } from "../model/paths";
 import type { Identity } from "../shared/type";
@@ -125,6 +125,8 @@ export const View = Schema.Struct({
 	deskMode: Schema.Array(Schema.String),
 	/** Outbox (message id) → why its last delivery failed, for undelivered entries whose try failed. */
 	failures: Schema.Record(Schema.String, DeliveryFailed),
+	/** The store's files that aren't readable as entries (the whole store's, whichever desk this is), with why. */
+	unreadable: Schema.Array(Unreadable),
 });
 export interface View extends Identity<typeof View.Type> {}
 

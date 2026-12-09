@@ -31,6 +31,7 @@ import { Delivery } from "@opencode/schema/session-inbox";
 import { SessionMessage } from "@opencode/schema/session-message";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type { Identity } from "../shared/type";
 import { AbsolutePath, RelativePath } from "./paths";
@@ -148,7 +149,7 @@ export const Entry = Schema.Struct({
 });
 export interface Entry extends Identity<typeof Entry.Type> {}
 
-const decodeHeader = Schema.decodeUnknownOption(Header);
+const decodeHeader = Schema.decodeUnknownResult(Header);
 const decodeId = Schema.decodeUnknownOption(EntryId);
 const decodeDirectory = Schema.decodeUnknownOption(AbsolutePath);
 const answerMarker = "<!-- desk:answer -->";
@@ -268,6 +269,10 @@ export function prune(entries: ReadonlyArray<Entry>, resolved: Entry): Pruned {
 	return up(entries, resolved, []);
 }
 
+/** An entry file the store couldn't read as an entry: its path, and why not. */
+export const Unreadable = Schema.Struct({ file: Schema.String, reason: Schema.String });
+export interface Unreadable extends Identity<typeof Unreadable.Type> {}
+
 export const newId = () => EntryId.make(crypto.randomUUID());
 
 /**
@@ -326,9 +331,13 @@ export function serialize(entry: Entry): string {
 	return `${["---", ...header, "---"].join("\n")}\n\n${[`# ${entry.title}`, entry.question, ...answer].filter(Boolean).join("\n\n")}\n`;
 }
 
-export function parse(id: EntryId, text: string): Option.Option<Entry> {
+/**
+ * An entry file's text as an entry, or why it isn't one: what the files' store reports for an unreadable file, and
+ * what a write is checked against (`readsBack`).
+ */
+export function read(id: EntryId, text: string): Result.Result<Entry, string> {
 	const match = /^---\n([\s\S]*?)\n---\n+# (.*)\n?([\s\S]*)$/.exec(text);
-	if (!match) return Option.none();
+	if (!match) return Result.fail("no header: the file must start with a `---` YAML header, then a `# title` line");
 
 	const [, head, title, body] = match as unknown as [string, string, string, string];
 	const [question, answer] = body.split(answerMarker);
@@ -337,8 +346,8 @@ export function parse(id: EntryId, text: string): Option.Option<Entry> {
 	let yaml: unknown;
 	try {
 		yaml = Bun.YAML.parse(head);
-	} catch {
-		return Option.none();
+	} catch (error) {
+		return Result.fail(`header isn't YAML: ${error instanceof Error ? error.message : String(error)}`);
 	}
 	// Labels written unquoted by a version before `label`'s quoting: a number among them (`358`) is its text.
 	if (typeof yaml === "object" && yaml !== null && Array.isArray((yaml as { labels?: unknown }).labels))
@@ -348,14 +357,36 @@ export function parse(id: EntryId, text: string): Option.Option<Entry> {
 				typeof each === "number" ? String(each) : each,
 			),
 		};
-	return Option.map(decodeHeader(yaml), ({ outbox, delivery, directory, ...header }) => ({
-		...header,
-		directory: Option.getOrNull(decodeDirectory(directory)),
-		directoryText: directory,
-		pending: outbox === null ? null : { message: outbox, delivery },
-		id,
-		title: title.trim(),
-		question: (question ?? "").trim(),
-		answer: answer === undefined ? null : answer.trim(),
-	}));
+	return Result.match(
+		Result.mapError(decodeHeader(yaml), (error) => `header isn't an entry's: ${error.message}`),
+		{
+			onFailure: (reason) => Result.fail(reason),
+			onSuccess: ({ outbox, delivery, directory, ...header }) =>
+				Result.succeed<Entry>({
+					...header,
+					directory: Option.getOrNull(decodeDirectory(directory)),
+					directoryText: directory,
+					pending: outbox === null ? null : { message: outbox, delivery },
+					id,
+					title: title.trim(),
+					question: (question ?? "").trim(),
+					answer: answer === undefined ? null : answer.trim(),
+				}),
+		},
+	);
+}
+
+/** `read`, without the reason: none for a file that isn't an entry. */
+export const parse = (id: EntryId, text: string): Option.Option<Entry> => Result.getSuccess(read(id, text));
+
+/**
+ * Why `entry` wouldn't read back from its file, or undefined when it would: its fields written and parsed again must
+ * write the same text. A write that doesn't is refused, since the file would be there and the entry never shown.
+ */
+export function unreadable(entry: Entry): string | undefined {
+	const text = serialize(entry);
+	const back = read(entry.id, text);
+	if (Result.isFailure(back)) return back.failure;
+
+	return serialize(back.success) === text ? undefined : "it changes when written and read again";
 }

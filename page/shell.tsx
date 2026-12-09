@@ -127,6 +127,20 @@ export const Shell = (props: ParentProps) => {
 							<Show when={!desk.view.state.letIn}>
 								<div class="notice">{notLetIn}</div>
 							</Show>
+							<Show when={view().unreadable.length > 0}>
+								<div class="notice">
+									{view().unreadable.length} entry {view().unreadable.length === 1 ? "file" : "files"} can't be read:
+									<ul class="unreadable">
+										<For each={view().unreadable}>
+											{(unreadable) => (
+												<li>
+													<code>{unreadable.file}</code>: {unreadable.reason}
+												</li>
+											)}
+										</For>
+									</ul>
+								</div>
+							</Show>
 							<Show when={view().deskMode.length === 0 || view().desk?.known === false}>
 								<div class="notice">
 									<Show when={view().deskMode.length === 0}>

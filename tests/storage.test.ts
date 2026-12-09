@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -119,6 +120,26 @@ for (const [name, open] of implementations) {
 			);
 			expect(read.written).toEqual([all[2], all[1], all[0]].map(present));
 			expect(read.after.map((one) => one.id)).toEqual([id("c"), id("b")]);
+		});
+
+		test("a write that wouldn't read back is refused as Unwritable, and leaves nothing", async () => {
+			const fixture = await open({});
+			const result = await run(
+				fixture,
+				Storage.use((storage) =>
+					Effect.gen(function* () {
+						// A title with a line break comes back as a title and a question.
+						const refused = yield* Effect.flip(
+							storage.transact((_, store) => store.write({ ...entry("a", "2026-01-01"), title: "Two\nlines" })),
+						);
+						return { refused, entries: yield* storage.entries };
+					}),
+				),
+			);
+			expect(result.refused._tag).toBe("Unwritable");
+			expect(result.refused).toMatchObject({ id: id("a") });
+			expect(result.entries).toEqual([]);
+			if (name === "files") expect(await readdir(fixture.directory)).toEqual([]);
 		});
 
 		test("transactions run one at a time, each on the entries the one before it left", async () => {
@@ -262,6 +283,44 @@ describe("on files only", () => {
 		expect(await readFile(join(root, fileName(one.id)), "utf8")).toBe(serialize(one));
 		// Written beside it and renamed: nothing's left beside it.
 		expect((await readdir(root)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+	});
+
+	test("a file that isn't an entry is listed as unreadable, with why, and logged once while it stays so", async () => {
+		const root = await temp();
+		const one = entry("a", "2026-01-01");
+		await writeFile(join(root, `${id("b")}.md`), "not an entry");
+		await writeFile(join(root, `${id("c")}.md`), serialize(one).replace("asker: agent", "asker: someone"));
+		const logged: Array<string> = [];
+		const logger = Logger.make<unknown, void>(({ message }) => {
+			logged.push([message].flat().join(" "));
+		});
+		const scans = await Effect.runPromise(
+			Storage.use((storage) =>
+				Effect.gen(function* () {
+					yield* storage.transact((_, store) => store.write(one));
+					const first = yield* storage.scan;
+					yield* storage.scan;
+					yield* storage.scan;
+					// Readable again, then broken again: logged again.
+					yield* Effect.promise(() => writeFile(join(root, `${id("b")}.md`), serialize({ ...one, id: id("b") })));
+					const fixed = yield* storage.scan;
+					yield* Effect.promise(() => writeFile(join(root, `${id("b")}.md`), "not an entry"));
+					yield* storage.scan;
+					return { first, fixed };
+				}),
+			).pipe(Effect.provide(Layer.merge(onDisk(root), Logger.layer([logger])))),
+		);
+		expect(scans.first.entries.map((each) => each.id)).toEqual([id("a")]);
+		expect(scans.first.unreadable.map((each) => each.file)).toEqual([
+			join(root, `${id("b")}.md`),
+			join(root, `${id("c")}.md`),
+		]);
+		expect(scans.first.unreadable[0]?.reason).toContain("no header");
+		expect(scans.first.unreadable[1]?.reason).toContain("asker");
+		expect(scans.fixed.unreadable.map((each) => each.file)).toEqual([join(root, `${id("c")}.md`)]);
+		const warnings = logged.filter((line) => line.includes("can't be read as an entry"));
+		expect(warnings.filter((line) => line.includes(`${id("c")}.md`))).toHaveLength(1);
+		expect(warnings.filter((line) => line.includes(`${id("b")}.md`))).toHaveLength(2);
 	});
 
 	test("an edit made to an entry's file by someone else is a change", async () => {

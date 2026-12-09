@@ -566,6 +566,12 @@ select.project {
 	color: var(--muted);
 	font-size: 13px;
 }
+.unreadable {
+	margin: 6px 0 0;
+	padding-left: 20px;
+	color: var(--crit);
+	overflow-wrap: anywhere;
+}
 .pill.undelivered.failed {
 	color: var(--crit);
 	border-style: solid;
