@@ -158,6 +158,8 @@ model. The `token` setting (`DESK_TOKEN`) stands in for the Keychain's, for test
 ## Entries
 
 One Markdown file per entry, `<store>/<id>.md`, ids random UUIDs never reused. Other files in the store aren't entries.
+One codec reads and writes them (`EntryFile` in `src/model/entry.ts`): a YAML header, then the title (one line, so a
+title of more than one is refused where it comes in), the question and the answer.
 
 ```md
 ---
@@ -166,10 +168,12 @@ parent: 3f2b8c1e-6b1e-4c2a-9d4e-1f2a3b4c5d6e
 asker: agent
 status: answered
 session: ses_…
-directory: "/Users/me/projects/phantom"
-labels: [design, icons]
+directory: /Users/me/projects/phantom
+labels:
+  - design
+  - icons
 priority: high
-created: "2026-11-07T16:30:00.000Z"
+created: 2026-11-07T16:30:00.000Z
 outbox: msg_…
 delivery: queue
 ---

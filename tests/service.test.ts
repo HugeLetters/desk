@@ -703,13 +703,24 @@ describe("desks", () => {
 		expect((await view()).unreadable).toHaveLength(1);
 	});
 
-	test("an agent's ask that wouldn't read back is refused, writing nothing", async () => {
+	test("a title of more than one line is refused at the API, by the client and by the service, writing nothing", async () => {
 		await expect(
 			service.plugin().request("ask", {
 				by: { session: S("ses_a"), directory: D("/w") },
 				question: { title: "Two\nlines", body: "x" },
 			}),
-		).rejects.toThrow("wouldn't read back");
+		).rejects.toThrow("a title of one line, not blank");
+		const ask = (title: string) =>
+			service.fetch("api/ask", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					by: { _tag: "Agent", session: "ses_a", directory: "/w" },
+					question: { title, body: "x" },
+				}),
+			});
+		expect((await ask("Two\nlines")).status).toBe(400);
+		expect((await ask(" ")).status).toBe(400);
 		expect(await entryFiles()).toEqual([]);
 	});
 
@@ -791,7 +802,7 @@ describe("the page server", () => {
 				.plugin()
 				.request("ask", { by: { session: S("ses_a"), directory: D("/w") }, question: question("Where?") });
 			const file = join(service.store, `${asked.id}.md`);
-			await writeFile(file, (await readFile(file, "utf8")).replace('directory: "/w"', "directory: relative/dir"));
+			await writeFile(file, (await readFile(file, "utf8")).replace("directory: /w\n", "directory: relative/dir\n"));
 
 			// Listed, as before: the page's desk and the agent's list.
 			await eventually(async () => (await view("ses_a")).entries.some((entry) => entry.directory === null));
@@ -807,7 +818,7 @@ describe("the page server", () => {
 			// A write (the user's answer) puts the directory back as it was.
 			await service.reply([{ entry: asked.id, text: "Here." }]);
 			expect(await read(asked.id)).toMatchObject({ answer: "Here.", directory: null, directoryText: "relative/dir" });
-			expect(await readFile(file, "utf8")).toContain('directory: "relative/dir"\n');
+			expect(await readFile(file, "utf8")).toContain("directory: relative/dir\n");
 			await service.plugin().request("list", { session: S("ses_a") });
 			await view("ses_a");
 

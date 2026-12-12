@@ -9,7 +9,9 @@
  * status: open
  * session: ses_…          # the root (top-level) session
  * directory: /Users/me/projects/phantom   # an absolute path; one that isn't leaves the entry on the desk, without a folder
- * labels: [design, icons]
+ * labels:
+ *   - design
+ *   - icons
  * priority: high   # optional: critical | high | normal | low; absent means normal
  * created: 2026-11-07T16:30:00.000Z
  * untold: true      # optional: the user resolved it; its session hears of that with the user's next message
@@ -33,6 +35,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import type { Identity } from "../shared/type";
 import { AbsolutePath, RelativePath } from "./paths";
 
@@ -119,14 +123,37 @@ const Fields = {
 	untold: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 };
 
+/**
+ * A label as a header may hold it: text, or a number, read as its text. Versions before the YAML writer wrote labels
+ * by hand, and a `358` among them, unquoted, is a number in YAML; read as one, the entry failed to decode.
+ */
+const WrittenLabel = Schema.Union([
+	Schema.String,
+	Schema.Finite.pipe(
+		Schema.decodeTo(Schema.String, SchemaTransformation.transform({ decode: String, encode: Number })),
+	),
+]);
+
 /** The file's header: `Fields`, and the pending text flat, as `outbox` (its message) and `delivery`, both or neither. */
 const Header = Schema.Struct({
 	...Fields,
+	labels: Schema.Array(WrittenLabel),
 	/** As written, whatever it is: an entry with a directory that isn't usable stays on the desk ({@link Entry}'s `directory`). */
 	directory: Schema.String,
 	outbox: Schema.NullOr(MessageID).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
 	delivery: Delivery.pipe(Schema.withDecodingDefaultKey(Effect.succeed("queue" as const))),
 });
+
+/**
+ * A title: one line, not blank. It's the file's `# title` line, so a line break would end it there, the rest read
+ * as the question; the one thing an entry's file can't hold, refused where a title comes in (`api.ts`'s `Question`).
+ */
+export const Title = Schema.String.check(
+	Schema.isPattern(/^[^\r\n]*\S[^\r\n]*$/, { expected: "a title of one line, not blank" }),
+);
+
+/** Text as an entry holds it: trimmed, as the desk stores what comes in, and as its file reads back. */
+const Text = Schema.String.check(Schema.isTrimmed());
 
 export const Entry = Schema.Struct({
 	...Fields,
@@ -143,9 +170,9 @@ export const Entry = Schema.Struct({
 	directoryText: Schema.String,
 	pending: Schema.NullOr(Pending),
 	id: EntryId,
-	title: Schema.String,
-	question: Schema.String,
-	answer: Schema.NullOr(Schema.String),
+	title: Title.check(Schema.isTrimmed()),
+	question: Text,
+	answer: Schema.NullOr(Text),
 });
 export interface Entry extends Identity<typeof Entry.Type> {}
 
@@ -307,86 +334,96 @@ export function idOf(name: string): EntryId | undefined {
 	return id === undefined ? undefined : Option.getOrUndefined(decodeId(id));
 }
 
-/**
- * A label as YAML: as written when it reads back as itself, a word, quoted otherwise. Unquoted, `#5` began a comment
- * and `358` read as a number, and the entry's file no longer parsed.
- */
-const label = (text: string) =>
-	/^[A-Za-z][\w./-]*$/.test(text) && !/^(true|false|null|yes|no|on|off|y|n)$/i.test(text) ? text : JSON.stringify(text);
+/** The answer marker as a question writes it: escaped (one backslash more), so only the real one splits the body. */
+const escaped = /<!-- desk:answer(\\*) -->/g;
+const unescaped = /<!-- desk:answer\\(\\*) -->/g;
 
-export function serialize(entry: Entry): string {
-	const header = [
-		`parent: ${entry.parent ?? ""}`.trimEnd(),
-		`asker: ${entry.asker}`,
-		`status: ${entry.status}`,
-		`session: ${entry.session}`,
-		`directory: ${JSON.stringify(entry.directoryText)}`,
-		`labels: [${entry.labels.map(label).join(", ")}]`,
-		...(entry.priority === "normal" ? [] : [`priority: ${entry.priority}`]),
-		`created: "${entry.created}"`,
-		...(entry.untold ? ["untold: true"] : []),
-		...(entry.pending === null ? [] : [`outbox: ${entry.pending.message}`, `delivery: ${entry.pending.delivery}`]),
-	];
-	const answer = entry.answer === null ? [] : [answerMarker, entry.answer];
-	return `${["---", ...header, "---"].join("\n")}\n\n${[`# ${entry.title}`, entry.question, ...answer].filter(Boolean).join("\n\n")}\n`;
-}
+/** Why a text isn't an entry's file; the reason the store reports for an unreadable file. */
+const notAnEntry = (message: string) => new SchemaIssue.InvalidValue({ message });
 
-/**
- * An entry file's text as an entry, or why it isn't one: what the files' store reports for an unreadable file, and
- * what a write is checked against (`readsBack`).
- */
-export function read(id: EntryId, text: string): Result.Result<Entry, string> {
-	const match = /^---\n([\s\S]*?)\n---\n+# (.*)\n?([\s\S]*)$/.exec(text);
-	if (!match) return Result.fail("no header: the file must start with a `---` YAML header, then a `# title` line");
+/** The file's text as the entry it holds (`id`: its file name), or why it isn't one. */
+function fromText(id: EntryId, text: string): Result.Result<Entry, SchemaIssue.Issue> {
+	const match = /^---\n([\s\S]*?)\n---\n+# ([^\n]*)\n?([\s\S]*)$/.exec(text);
+	if (!match)
+		return Result.fail(notAnEntry("no header: the file must start with a `---` YAML header, then a `# title` line"));
 
 	const [, head, title, body] = match as unknown as [string, string, string, string];
-	const [question, answer] = body.split(answerMarker);
 	// A header that isn't YAML (written by hand, or by a version that didn't quote a label) is an unreadable entry, not a
 	// defect: thrown, it failed every view of the store.
 	let yaml: unknown;
 	try {
 		yaml = Bun.YAML.parse(head);
 	} catch (error) {
-		return Result.fail(`header isn't YAML: ${error instanceof Error ? error.message : String(error)}`);
+		return Result.fail(notAnEntry(`header isn't YAML: ${error instanceof Error ? error.message : String(error)}`));
 	}
-	// Labels written unquoted by a version before `label`'s quoting: a number among them (`358`) is its text.
-	if (typeof yaml === "object" && yaml !== null && Array.isArray((yaml as { labels?: unknown }).labels))
-		yaml = {
-			...yaml,
-			labels: (yaml as { labels: Array<unknown> }).labels.map((each) =>
-				typeof each === "number" ? String(each) : each,
-			),
-		};
-	return Result.match(
-		Result.mapError(decodeHeader(yaml), (error) => `header isn't an entry's: ${error.message}`),
-		{
-			onFailure: (reason) => Result.fail(reason),
-			onSuccess: ({ outbox, delivery, directory, ...header }) =>
-				Result.succeed<Entry>({
-					...header,
-					directory: Option.getOrNull(decodeDirectory(directory)),
-					directoryText: directory,
-					pending: outbox === null ? null : { message: outbox, delivery },
-					id,
-					title: title.trim(),
-					question: (question ?? "").trim(),
-					answer: answer === undefined ? null : answer.trim(),
-				}),
-		},
-	);
+	// The first marker is the real one: a question's are escaped, an answer's come after it.
+	const at = body.indexOf(answerMarker);
+	const question = at === -1 ? body : body.slice(0, at);
+	return Result.match(decodeHeader(yaml), {
+		onFailure: (error) => Result.fail(notAnEntry(`header isn't an entry's: ${error.message}`)),
+		onSuccess: ({ outbox, delivery, directory, ...header }) =>
+			Result.succeed<Entry>({
+				...header,
+				directory: Option.getOrNull(decodeDirectory(directory)),
+				directoryText: directory,
+				pending: outbox === null ? null : { message: outbox, delivery },
+				id,
+				title: title.trim(),
+				question: question.trim().replace(unescaped, "<!-- desk:answer$1 -->"),
+				answer: at === -1 ? null : body.slice(at + answerMarker.length).trim(),
+			}),
+	});
 }
+
+/**
+ * The entry as its file's text: the header by a YAML writer, so whatever the schema lets a field hold reads back as
+ * itself (written by hand, a `358` label came back a number, and `#5` began a comment). Keys at their default are left
+ * out (`priority` normal, `untold` false, `outbox` and `delivery` with nothing pending), as a person would write it.
+ */
+function toText(entry: typeof Entry.Encoded): string {
+	const header = {
+		parent: entry.parent,
+		asker: entry.asker,
+		status: entry.status,
+		session: entry.session,
+		directory: entry.directoryText,
+		labels: entry.labels,
+		...(entry.priority === undefined || entry.priority === "normal" ? {} : { priority: entry.priority }),
+		created: entry.created,
+		...(entry.untold ? { untold: true } : {}),
+		...(entry.pending === null ? {} : { outbox: entry.pending.message, delivery: entry.pending.delivery }),
+	};
+	// One key per line (block style), as people write YAML; without the indent it's a single flow line.
+	const yaml = Bun.YAML.stringify(header, null, 2).replace(/\n$/, "");
+	const question = entry.question.replace(escaped, "<!-- desk:answer\\$1 -->");
+	const answer = entry.answer === null ? [] : [answerMarker, entry.answer];
+	return `---\n${yaml}\n---\n\n${[`# ${entry.title}`, question, ...answer].filter(Boolean).join("\n\n")}\n`;
+}
+
+/**
+ * An entry's file: its text, decoded as the entry it holds (`id` is the file's name, not in the text), and an entry,
+ * encoded as its text. One codec both ways, so what the schema lets an entry hold is what its file holds:
+ * decode(encode(e)) is e (`tests/entry.test.ts` checks it over generated entries), with no check on each write. A text
+ * that isn't an entry's fails to decode with why, which the store reports for the file. `Bun.YAML` is only reached on
+ * a decode or an encode, so the page, which imports this module for the rest, never calls it.
+ */
+export const EntryFile = (id: EntryId) =>
+	Schema.String.pipe(
+		Schema.decodeTo(
+			Entry,
+			SchemaTransformation.transformEffect({
+				decode: (text: string) => Effect.fromResult<typeof Entry.Encoded, SchemaIssue.Issue>(fromText(id, text)),
+				encode: (entry: typeof Entry.Encoded) => Effect.succeed(toText(entry)),
+			}),
+		),
+	);
+
+/** The entry as its file's text. Throws on an entry its schema refuses (a title of two lines): a bug where it was made. */
+export const serialize = (entry: Entry): string => Schema.encodeSync(EntryFile(entry.id))(entry);
+
+/** An entry file's text as an entry, or why it isn't one: what the files' store reports for an unreadable file. */
+export const read = (id: EntryId, text: string): Result.Result<Entry, string> =>
+	Result.mapError(Schema.decodeUnknownResult(EntryFile(id))(text), (error) => error.message);
 
 /** `read`, without the reason: none for a file that isn't an entry. */
 export const parse = (id: EntryId, text: string): Option.Option<Entry> => Result.getSuccess(read(id, text));
-
-/**
- * Why `entry` wouldn't read back from its file, or undefined when it would: its fields written and parsed again must
- * write the same text. A write that doesn't is refused, since the file would be there and the entry never shown.
- */
-export function unreadable(entry: Entry): string | undefined {
-	const text = serialize(entry);
-	const back = read(entry.id, text);
-	if (Result.isFailure(back)) return back.failure;
-
-	return serialize(back.success) === text ? undefined : "it changes when written and read again";
-}

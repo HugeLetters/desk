@@ -8,7 +8,7 @@ import { Tool } from "@opencode/schema/tool";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { Agent, Question } from "../api/api";
-import { EntryId, Priority, SessionID } from "../model/entry";
+import { EntryId, Priority, SessionID, Title } from "../model/entry";
 import { Refusal } from "../model/errors";
 import { refusal } from "../model/wording";
 import type { Calls } from "./calls";
@@ -87,7 +87,7 @@ const tools = (ctx: Context, desk: Desk) => {
 			name: "desk_ask",
 			description: `Post on the desk. Each top-level session has its own desk, shared with its subagents. Rarer tools, found with Code Mode's search: desk_adopt (file an entry under another), desk_prioritize, desk_claim (take over a gone session's desk). ${media}`,
 			input: Schema.Struct({
-				title: described(Schema.String, "One line: the question itself."),
+				title: described(Title, "One line: the question itself."),
 				body: described(Schema.String, "Context, options and your recommendation, in Markdown."),
 				labels: Schema.optional(described(Schema.Array(Schema.String), "Short topic tags, e.g. glossary, ux.")),
 				parent: Schema.optional(

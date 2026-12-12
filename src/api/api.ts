@@ -20,7 +20,17 @@
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
-import { Delivery, Entry, EntryId, MessageID, type Party, Priority, SessionID, Unreadable } from "../model/entry";
+import {
+	Delivery,
+	Entry,
+	EntryId,
+	MessageID,
+	type Party,
+	Priority,
+	SessionID,
+	Title,
+	Unreadable,
+} from "../model/entry";
 import { DeliveryFailed } from "../model/errors";
 import { AbsolutePath } from "../model/paths";
 import type { Identity } from "../shared/type";
@@ -77,7 +87,8 @@ export class Outdated extends Schema.TaggedError<Outdated>()("Outdated", {
 }) {}
 
 export const Question = Schema.Struct({
-	title: Schema.String,
+	/** One line, not blank: an entry's file holds nothing else as a title. */
+	title: Title,
 	body: Schema.String,
 	labels: Schema.optional(Schema.Array(Schema.String)),
 	parent: Schema.optional(EntryId),

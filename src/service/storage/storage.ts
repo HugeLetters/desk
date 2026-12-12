@@ -19,8 +19,7 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { type Entry, type EntryId, newId, type Unreadable, unreadable } from "../../model/entry";
-import { Unwritable } from "../../model/errors";
+import { type Entry, type EntryId, newId, type Unreadable } from "../../model/entry";
 import { AbsolutePath, RelativePath } from "../../model/paths";
 import { files } from "./files";
 import { memory } from "./memory";
@@ -42,8 +41,7 @@ export interface Scan {
 
 /** What a change may do to the store, within `transact`. */
 export interface Transaction {
-	/** Refused as `Unwritable`, writing nothing, when the entry wouldn't read back from its file. */
-	readonly write: (entry: Entry) => Effect.Effect<void, Unwritable>;
+	readonly write: (entry: Entry) => Effect.Effect<void>;
 	readonly remove: (id: EntryId) => Effect.Effect<void>;
 	/** Deletes attachments by their path below the store; missing ones are fine. */
 	readonly detach: (files: Iterable<RelativePath>) => Effect.Effect<void>;
@@ -157,12 +155,7 @@ export const make = Effect.fn("Storage.make")(function* () {
 	const lock = yield* Semaphore.make(1);
 	const transacted = yield* PubSub.unbounded<void>();
 
-	/** Nothing is written that wouldn't read back: the entry would be on disk and never shown. */
-	const write = (entry: Entry) => {
-		const why = unreadable(entry);
-		return why === undefined ? backend.write(entry) : Effect.fail(new Unwritable({ id: entry.id, why }));
-	};
-	const transaction: Transaction = { write, remove: backend.remove, detach: backend.detach };
+	const transaction: Transaction = { write: backend.write, remove: backend.remove, detach: backend.detach };
 
 	const upload = <E>(name: string, data: Stream.Stream<Uint8Array, E>) => {
 		const extension = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1]?.toLowerCase() ?? "bin";

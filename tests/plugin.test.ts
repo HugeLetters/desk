@@ -238,8 +238,12 @@ test("the plugin started the service, detached, in its store; a subagent's quest
 	const id = present(present(/Asked ([0-9a-f-]{36})\./.exec(result.content))[1]);
 	const text = await readFile(join(home, `${id}.md`), "utf8");
 	expect(text).toContain("session: ses_main\n");
-	expect(text).toContain('directory: "/work/phantom"\n');
+	expect(text).toContain("directory: /work/phantom\n");
 	expect((await first.tool("desk_list", "ses_main", {})).content).toContain(`${id} From a subagent?`);
+	// A title an entry's file can't hold never leaves: the agent is told what a title must be.
+	await expect(first.tool("desk_ask", "ses_sub", { title: "Two\nlines", body: "" })).rejects.toThrow(
+		"a title of one line, not blank",
+	);
 	expect(await readFile(join(home, "service.log"), "utf8")).toContain(`desk: serving ${home}`);
 });
 

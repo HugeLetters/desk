@@ -122,26 +122,6 @@ for (const [name, open] of implementations) {
 			expect(read.after.map((one) => one.id)).toEqual([id("c"), id("b")]);
 		});
 
-		test("a write that wouldn't read back is refused as Unwritable, and leaves nothing", async () => {
-			const fixture = await open({});
-			const result = await run(
-				fixture,
-				Storage.use((storage) =>
-					Effect.gen(function* () {
-						// A title with a line break comes back as a title and a question.
-						const refused = yield* Effect.flip(
-							storage.transact((_, store) => store.write({ ...entry("a", "2026-01-01"), title: "Two\nlines" })),
-						);
-						return { refused, entries: yield* storage.entries };
-					}),
-				),
-			);
-			expect(result.refused._tag).toBe("Unwritable");
-			expect(result.refused).toMatchObject({ id: id("a") });
-			expect(result.entries).toEqual([]);
-			if (name === "files") expect(await readdir(fixture.directory)).toEqual([]);
-		});
-
 		test("transactions run one at a time, each on the entries the one before it left", async () => {
 			const fixture = await open({});
 			const result = await run(

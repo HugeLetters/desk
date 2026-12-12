@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
+import * as Arbitrary from "effect/Arbitrary";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import {
 	descendants,
-	type Entry,
+	Entry,
 	fileName,
 	idOf,
 	next,
@@ -11,13 +14,16 @@ import {
 	openUnderCounts,
 	ordered,
 	parse,
+	read,
 	serialize,
 	shortId,
 	waitingFor,
 	waitingOn,
 } from "../src/model/entry";
+import { AbsolutePath } from "../src/model/paths";
 import { D, E, M, S } from "./support/ids";
 import { present } from "./support/present";
+import { check } from "./support/property";
 
 const id = E("5c0f9a1e-2b3d-4e5f-8a9b-0c1d2e00a7a7");
 const parent = E("0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d003333");
@@ -45,9 +51,14 @@ test("an entry round-trips through its file", () => {
 	expect<unknown>(parse(id, serialize(open))).toEqual(Option.some(open));
 });
 
-test("the file has a YAML header; the id is the file name", () => {
-	expect<unknown>(serialize(entry)).toStartWith(
-		`---\nparent: ${parent}\nasker: agent\nstatus: answered\nsession: ses_1\ndirectory: "/work/phantom"\nlabels: [design, icons]\ncreated: "2026-11-07T16:30:00.000Z"\n---\n\n# Which icon?\n`,
+test("the file has a YAML header, one key per line, then the Markdown; the id is the file name", () => {
+	expect<unknown>(serialize(entry)).toBe(
+		`---\nparent: ${parent}\nasker: agent\nstatus: answered\nsession: ses_1\ndirectory: /work/phantom\nlabels:\n  - design\n  - icons\ncreated: 2026-11-07T16:30:00.000Z\n---\n\n# Which icon?\n\n${entry.question}\n\n<!-- desk:answer -->\n\nThe angular one.\n`,
+	);
+	// As versions before the YAML writer wrote it: flow labels, quoted strings, an empty parent.
+	const old = `---\nparent:\nasker: agent\nstatus: open\nsession: ses_1\ndirectory: "/work/phantom"\nlabels: [design, icons]\ncreated: "2026-11-07T16:30:00.000Z"\n---\n\n# Which icon?\n\nPick one.\n`;
+	expect<unknown>(parse(id, old)).toEqual(
+		Option.some({ ...entry, parent: null, status: "open", question: "Pick one.", answer: null }),
 	);
 	expect<unknown>(fileName(id)).toBe(`${id}.md`);
 	expect<unknown>([idOf(`${id}.md`), idOf("0007.md"), idOf("QUESTIONS.md"), idOf(`${id}-x.md`)]).toEqual([
@@ -59,29 +70,99 @@ test("the file has a YAML header; the id is the file name", () => {
 	expect<unknown>(shortId(id)).toBe("00a7a7");
 });
 
-test("labels YAML would misread are quoted, and read back as written; a header that isn't YAML is no entry, not a defect", () => {
-	const odd = { ...entry, labels: ["wallpapers", "#5", "a: b", "[x]", "pr-12", "358", "true", "1.5"] };
-	expect<unknown>(serialize(odd)).toContain(`labels: [wallpapers, "#5", "a: b", "[x]", pr-12, "358", "true", "1.5"]`);
+test("labels YAML would misread read back as written; a header that isn't YAML is no entry, not a defect", () => {
+	const odd = { ...entry, labels: ["wallpapers", "#5", "a: b", "[x]", "pr-12", "358", "true", "1.5", "null", ""] };
+	expect<unknown>(serialize(odd)).toContain(`\n  - "#5"\n  - "a: b"\n  - "[x]"\n  - pr-12\n  - "358"\n`);
 	expect<unknown>(parse(id, serialize(odd))).toEqual(Option.some(odd));
+	const lines = serialize(entry).replace("labels:\n  - design\n  - icons", "labels: [design, icons]");
+	expect<unknown>(parse(id, lines)).toEqual(Option.some(entry));
 	// As a version that didn't quote labels wrote it.
-	const unquoted = serialize(entry).replace("labels: [design, icons]", "labels: [wallpapers, #5]");
-	expect<unknown>(parse(id, unquoted)).toEqual(Option.none());
+	const unquoted = lines.replace("labels: [design, icons]", "labels: [wallpapers, #5]");
+	expect<unknown>(Result.getFailure(read(id, unquoted))).toEqual(
+		Option.some(expect.stringContaining("header isn't YAML")),
+	);
 	// A number written unquoted by such a version is read as its text.
-	const number = serialize(entry).replace("labels: [design, icons]", "labels: [bug, 358]");
-	expect<unknown>(parse(id, number)).toEqual(Option.some({ ...entry, labels: ["bug", "358"] }));
+	const number = lines.replace("labels: [design, icons]", "labels: [bug, 358, 1.5]");
+	expect<unknown>(parse(id, number)).toEqual(Option.some({ ...entry, labels: ["bug", "358", "1.5"] }));
 });
+
+test("a directory with spaces, and texts holding the answer marker or the header's fence, read back as written", () => {
+	const odd: Entry = {
+		...entry,
+		directory: D("/Users/me/My Projects/fantôme"),
+		directoryText: "/Users/me/My Projects/fantôme",
+		title: "# Not a heading: <!-- desk:answer -->",
+		question: "The file has:\n\n---\n\n<!-- desk:answer -->\n\nand <!-- desk:answer\\ --> escaped",
+		answer: "<!-- desk:answer -->\n\n---",
+	};
+	expect<unknown>(parse(id, serialize(odd))).toEqual(Option.some(odd));
+	expect<unknown>(parse(id, serialize({ ...odd, answer: null }))).toEqual(Option.some({ ...odd, answer: null }));
+	expect<unknown>(parse(id, serialize({ ...odd, question: "", answer: "" }))).toEqual(
+		Option.some({ ...odd, question: "", answer: "" }),
+	);
+});
+
+test("what an entry can't hold, a title of two lines or a blank one, or untrimmed text, is never written", () => {
+	for (const bad of [
+		{ title: "Two\nlines" },
+		{ title: "Two\rlines" },
+		{ title: "" },
+		{ title: " " },
+		{ title: " padded" },
+		{ question: "padded\n" },
+		{ answer: " padded" },
+	])
+		expect(() => serialize({ ...entry, ...bad })).toThrow();
+});
+
+/**
+ * Whether every text of `entry` is well-formed UTF-16: one with a lone surrogate half can't be in any UTF-8 file (it's
+ * written as U+FFFD), so it's no question of the format.
+ */
+const wellFormed = (entry: Entry) =>
+	[
+		entry.title,
+		entry.question,
+		entry.answer ?? "",
+		entry.created,
+		entry.directoryText,
+		entry.session,
+		...entry.labels,
+	].every((text) => text.isWellFormed());
+
+/** Generated entries, as the desk makes them: the usable `directory` is the written one when that's absolute. */
+const entries = Arbitrary.all({
+	entry: Arbitrary.schema(Entry).pipe(Arbitrary.filter(wellFormed)),
+	absolute: Arbitrary.schema(Schema.Boolean),
+}).pipe(
+	Arbitrary.map(({ entry, absolute }): Entry => {
+		const directoryText = absolute ? `/${entry.directoryText}` : entry.directoryText;
+		return {
+			...entry,
+			directoryText,
+			directory: Option.getOrNull(Schema.decodeUnknownOption(AbsolutePath)(directoryText)),
+		};
+	}),
+);
+
+test("every entry reads back from its file as itself", () =>
+	check(entries, (generated) => {
+		const back = parse(generated.id, serialize(generated));
+		expect<unknown>(back).toEqual(Option.some(generated));
+		return true;
+	}));
 
 test("text still pending is in the header as its message (`outbox`) and delivery", () => {
 	const pending = { ...entry, pending: { message: M("msg_01JX"), delivery: "steer" as const } };
 	expect<unknown>(serialize(pending)).toContain(
-		`created: "2026-11-07T16:30:00.000Z"\noutbox: msg_01JX\ndelivery: steer\n---`,
+		`created: 2026-11-07T16:30:00.000Z\noutbox: msg_01JX\ndelivery: steer\n---`,
 	);
 	expect<unknown>(parse(id, serialize(pending))).toEqual(Option.some(pending));
 });
 
 test("an entry the user resolved, not yet told, has `untold: true` in the header, and only then", () => {
 	const resolved = { ...entry, status: "resolved" as const, untold: true };
-	expect<unknown>(serialize(resolved)).toContain(`created: "2026-11-07T16:30:00.000Z"\nuntold: true\n---`);
+	expect<unknown>(serialize(resolved)).toContain(`created: 2026-11-07T16:30:00.000Z\nuntold: true\n---`);
 	expect<unknown>(parse(id, serialize(resolved))).toEqual(Option.some(resolved));
 	expect<unknown>(serialize(entry)).not.toContain("untold");
 });
@@ -107,7 +188,6 @@ test("a hand-edited file whose directory isn't absolute is still an entry, witho
 		expect(parsed.directory).toBeNull();
 		expect(parsed.directoryText).toBe(written);
 		// Written back as it was, and read again the same.
-		expect(serialize(parsed)).toContain(`directory: ${JSON.stringify(written)}\n`);
 		expect<unknown>(parse(id, serialize(parsed))).toEqual(Option.some(parsed));
 	}
 	// Not text at all: not an entry.

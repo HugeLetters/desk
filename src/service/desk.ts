@@ -190,7 +190,8 @@ export class Desk extends Context.Service<
 					labels: entry.labels,
 					priority: entry.priority,
 					created: DateTime.formatIso(yield* DateTime.now),
-					title: text.replace(/\n[\s\S]*$/, "").slice(0, 100),
+					// Its first line, cut at 100 characters (not inside one), trimmed: a title is one line, as its file holds it.
+					title: [...(text.split(/[\r\n]/, 1)[0] ?? "")].slice(0, 100).join("").trim(),
 					question: text,
 					answer: null,
 					pending,

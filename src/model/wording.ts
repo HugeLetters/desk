@@ -31,8 +31,6 @@ export const refusal = (refused: Refusal) => {
 			return `Session ${refused.session} has nothing on the desk to claim.`;
 		case "DeskInUse":
 			return `Session ${refused.session} is in desk mode, so its desk is still its own; it can be claimed once desk mode is off there or the session is gone.`;
-		case "Unwritable":
-			return `Entry ${refused.id} wasn't saved: it wouldn't read back from its file (${refused.why}). Change the text or labels that make it so, and try again.`;
 	}
 };
 
