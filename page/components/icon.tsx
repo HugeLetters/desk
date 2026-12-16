@@ -7,6 +7,7 @@ const icons = {
 	next: "M5 12h14m-7-7 7 7-7 7",
 	done: "M20 6 9 17l-5-5",
 	copy: "M8 8h12v12H8ZM4 16V4h12",
+	split: "M3 4h18v16H3ZM12 4v16",
 };
 
 export const Icon = (props: { name: keyof typeof icons }) => (

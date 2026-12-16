@@ -377,6 +377,61 @@ main {
 	flex-direction: column;
 	gap: 8px;
 }
+/*
+ * Side by side (⌘\): the entry keeps its usual width on the left; the draft box, its preview and buttons take the rest
+ * on the right, sticky below the header, the box as tall as the window allows. The page's column widens for it, and the
+ * entry's own side buttons go to one row above it, as on a narrow window.
+ */
+:root.side-by-side main {
+	max-width: none;
+}
+:root.side-by-side .entry-layout {
+	display: flex;
+	margin: 0;
+}
+:root.side-by-side .entry-layout > :not(aside) {
+	order: 2;
+	flex-basis: 100%;
+}
+:root.side-by-side .side {
+	position: static;
+}
+:root.side-by-side .side.right {
+	flex-direction: row;
+	margin-left: auto;
+}
+.card.split {
+	display: grid;
+	grid-template-columns: minmax(0, 940px) minmax(320px, 1fr);
+	column-gap: 24px;
+	align-items: start;
+}
+.card.split > * {
+	grid-column: 1;
+}
+.card.split > .actions {
+	grid-column: 2;
+	grid-row: 1 / span 20;
+	position: sticky;
+	top: 76px;
+	margin-top: 0;
+	max-height: calc(100vh - 96px);
+	overflow: auto;
+}
+.card.split > .actions textarea {
+	min-height: 40vh;
+	max-height: calc(100vh - 200px);
+}
+@media (max-width: 900px) {
+	.card.split {
+		display: block;
+	}
+	.card.split > .actions {
+		position: static;
+		max-height: none;
+		margin-top: 16px;
+	}
+}
 .preview {
 	padding: 10px 12px;
 	border: 1px dashed var(--line);

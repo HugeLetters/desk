@@ -1,6 +1,6 @@
 /** @jsxImportSource solid-js */
 import { A, useNavigate, useParams } from "@solidjs/router";
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { entryPath } from "../../src/api/routes";
 import { type Entry, type EntryId, next, openBelow, openUnder, shortId } from "../../src/model/entry";
 import { deliveryFailed } from "../../src/model/wording";
@@ -10,6 +10,13 @@ import { Markdown } from "../components/markdown";
 import { Pills, Priority } from "../components/pills";
 import { useDesk, yours } from "../desk";
 import * as Rpc from "../rpc";
+
+/**
+ * Side by side: the entry on the left, the draft box on the right, so a long question stays in view while the answer is
+ * written. For as long as the page is open (every entry, until a reload), not saved.
+ */
+const [sideBySide, setSideBySide] = createSignal(false);
+const toggleLayout = () => setSideBySide((on) => !on);
 
 /** One entry: its parent, the entry, its draft box, its follow-ups and what's open further down; Next goes on. */
 export function EntryView() {
@@ -52,6 +59,12 @@ export function EntryView() {
 		goNext(drafted);
 	};
 	const onKey = (event: KeyboardEvent) => {
+		// ⌘\ (Ctrl+\): side by side or stacked, as editors split a pane; works while typing in the box.
+		if (event.code === "Backslash" && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
+			event.preventDefault();
+			toggleLayout();
+			return;
+		}
 		if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
 
 		// Taken: otherwise Enter also activates the focused button, which, kept across the move to the next entry (the
@@ -62,6 +75,10 @@ export function EntryView() {
 	};
 	window.addEventListener("keydown", onKey);
 	onCleanup(() => window.removeEventListener("keydown", onKey));
+
+	// The page's column widens for the two panes (`main` is the shell's): only on this view, and only while it's on.
+	createEffect(() => document.documentElement.classList.toggle("side-by-side", sideBySide()));
+	onCleanup(() => document.documentElement.classList.remove("side-by-side"));
 
 	// Files dropped anywhere on the window join this entry's draft, when it has a draft box.
 	const [dragging, setDragging] = createSignal(false);
@@ -95,6 +112,15 @@ export function EntryView() {
 					<A href={home()}>← All entries</A>
 				</aside>
 				<aside class="side right">
+					<button
+						type="button"
+						class="secondary"
+						aria-pressed={sideBySide()}
+						title={`${sideBySide() ? "Stack the answer box below the entry" : "Put the answer box beside the entry, so a long question stays in view"} (Ctrl+\\)`}
+						onClick={toggleLayout}
+					>
+						<Icon name="split" /> {sideBySide() ? "Stacked" : "Side by side"} <small class="keys">⌘\</small>
+					</button>
 					<button
 						type="button"
 						class="secondary"
@@ -136,7 +162,7 @@ export function EntryView() {
 						};
 						let picker: HTMLInputElement | undefined;
 						return (
-							<div class={`card${yours(entry()) ? " turn" : ""}`}>
+							<div class={`card${yours(entry()) ? " turn" : ""}${sideBySide() ? " split" : ""}`}>
 								<div class="head">
 									<span class="id">#{shortId(entry().id)}</span>
 									<Priority entry={entry()} />
