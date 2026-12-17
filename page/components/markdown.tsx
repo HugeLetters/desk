@@ -1,6 +1,7 @@
 /** @jsxImportSource solid-js */
 import { createEffect, onCleanup } from "solid-js";
 import { type Local, render, renderDiagrams } from "../markdown";
+import { openFrom } from "./lightbox";
 
 /** Longest a new render waits for its media before it's shown anyway: a slow or broken image mustn't freeze it. */
 const patience = 1500;
@@ -65,7 +66,14 @@ export function Markdown(props: { text: string; entry: string; directory?: strin
 	});
 	return (
 		<div class="md-frame">
-			<div class="md" ref={container} />
+			<div
+				class="md"
+				ref={(element) => {
+					container = element;
+					// A click on an image or video opens it larger, with this text's other media to go through.
+					element.addEventListener("click", (event) => openFrom(element, event));
+				}}
+			/>
 		</div>
 	);
 }

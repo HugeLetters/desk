@@ -4,6 +4,7 @@ import { A, useLocation, useNavigate } from "@solidjs/router";
 import { createEffect, createMemo, For, onCleanup, type ParentProps, Show } from "solid-js";
 import { deskPath, sessionIn, up } from "../src/api/routes";
 import { Icon } from "./components/icon";
+import { Lightbox } from "./components/lightbox";
 import { createDesk, DeskProvider } from "./desk";
 import { deskName } from "./session";
 
@@ -154,6 +155,7 @@ export const Shell = (props: ParentProps) => {
 							</Show>
 							{props.children}
 						</main>
+						<Lightbox />
 						<Show when={desk.toast.toast()} keyed>
 							{(toast) => <div class={`toast${toast.error ? " error" : ""}`}>{toast.message}</div>}
 						</Show>

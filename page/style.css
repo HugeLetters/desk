@@ -499,6 +499,107 @@ input:focus {
 	max-height: 360px;
 	border-radius: 6px;
 }
+.md img,
+.md video {
+	cursor: zoom-in;
+}
+/* An image or video opened larger (a click on it): fit to 90% of the window, never past its own size. */
+.lightbox {
+	width: 100vw;
+	height: 100vh;
+	max-width: none;
+	max-height: none;
+	margin: 0;
+	padding: 0;
+	border: none;
+	background: transparent;
+	display: none;
+	align-items: center;
+	justify-content: center;
+	outline: none;
+}
+.lightbox[open] {
+	display: flex;
+	animation: lightbox-in 0.18s ease-out;
+}
+.lightbox::backdrop {
+	background: rgb(0 0 0 / 0.75);
+	animation: lightbox-fade 0.18s ease-out;
+}
+.lightbox.closing {
+	animation: lightbox-out 0.14s ease-in forwards;
+}
+.lightbox.closing::backdrop {
+	animation: lightbox-fade-out 0.14s ease-in forwards;
+}
+.lightbox img,
+.lightbox video {
+	max-width: 90vw;
+	max-height: 90vh;
+	border-radius: 6px;
+	box-shadow: 0 10px 40px rgb(0 0 0 / 0.5);
+	background: var(--card);
+}
+.lightbox .nav {
+	position: fixed;
+	top: 50%;
+	translate: 0 -50%;
+	width: 44px;
+	height: 64px;
+	padding: 0;
+	font-size: 32px;
+	line-height: 1;
+	color: #fff;
+	background: rgb(0 0 0 / 0.35);
+	border: none;
+	border-radius: 8px;
+}
+.lightbox .nav:hover {
+	background: rgb(0 0 0 / 0.6);
+}
+.lightbox .prev {
+	left: 12px;
+}
+.lightbox .next {
+	right: 12px;
+}
+.lightbox .count {
+	position: fixed;
+	bottom: 12px;
+	left: 50%;
+	translate: -50% 0;
+	color: #fff;
+	font-size: 13px;
+	opacity: 0.8;
+}
+@keyframes lightbox-in {
+	from {
+		opacity: 0;
+		scale: 0.96;
+	}
+}
+@keyframes lightbox-fade {
+	from {
+		opacity: 0;
+	}
+}
+@keyframes lightbox-out {
+	to {
+		opacity: 0;
+		scale: 0.96;
+	}
+}
+@keyframes lightbox-fade-out {
+	to {
+		opacity: 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.lightbox[open],
+	.lightbox[open]::backdrop {
+		animation: none;
+	}
+}
 .md pre {
 	background: var(--code);
 	padding: 10px 12px;
